@@ -1,0 +1,9 @@
+{
+	"appId": "com.sauverpharm.app",
+	"appName": "SauverPharm",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": true
+	}
+}

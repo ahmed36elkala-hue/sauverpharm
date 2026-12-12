@@ -1,0 +1,12 @@
+{
+  "name": "SauverPharm",
+  "description": "نظام SauverPharm الرقمي الذكي لإدارة الصيدليات ومراقبة انتهاء صلاحية الأدوية وتتبع المبيعات والبحث عن الأدوية الاستعجالية وتحديد أقرب صيدلية للمستهلك.",
+  "requestFramePermissions": [
+    "geolocation",
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

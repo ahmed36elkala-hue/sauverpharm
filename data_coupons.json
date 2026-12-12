@@ -1,0 +1,38 @@
+[
+  {
+    "id": "cp_1",
+    "code": "CHRONIC10",
+    "discountPercent": 10,
+    "description": "خصم 10% لمرضى الأمراض المزمنة",
+    "status": "active",
+    "usageCount": 45,
+    "createdAt": "2026-01-10T08:00:00Z"
+  },
+  {
+    "id": "cp_2",
+    "code": "EMERGENCY20",
+    "discountPercent": 20,
+    "description": "خصم 20% للحالات الطارئة والإنقاذ",
+    "status": "active",
+    "usageCount": 12,
+    "createdAt": "2026-01-15T08:00:00Z"
+  },
+  {
+    "id": "cp_3",
+    "code": "HELP15",
+    "discountPercent": 15,
+    "description": "خصم 15% للفئات الهشة والمسنين",
+    "status": "active",
+    "usageCount": 28,
+    "createdAt": "2026-02-01T08:00:00Z"
+  },
+  {
+    "id": "cp_4",
+    "code": "FREE100",
+    "discountPercent": 100,
+    "description": "إعفاء كلي 100% للعائلات المسجلة اجتماعياً",
+    "status": "active",
+    "usageCount": 6,
+    "createdAt": "2026-02-15T08:00:00Z"
+  }
+]

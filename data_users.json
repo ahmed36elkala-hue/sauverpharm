@@ -1,0 +1,54 @@
+[
+  {
+    "id": "u1",
+    "email": "denine@sauverpharm.dz",
+    "name": "دنين أحمد",
+    "phone": "0550112233",
+    "role": "admin",
+    "passwordHash": "scrypt$88a304ac22dba1c9300e50e8961e6b0e$600f246c698c4249a6ed4acc60279f888e0a927b2cea4916be1e3c7d38f3cbd1b9757069c409c74ad968bc2e6dd9bfc694fc9b6f03f99112daf8db74f7ff8d1e"
+  },
+  {
+    "id": "u2",
+    "email": "saker@sauverpharm.dz",
+    "name": "ساكر يعقوب",
+    "phone": "0550112244",
+    "role": "admin",
+    "passwordHash": "saker2026"
+  },
+  {
+    "id": "u3",
+    "email": "pharmacist1@sauverpharm.dz",
+    "name": "د. سليم عبد القادر",
+    "phone": "038 60 12 34",
+    "role": "pharmacist",
+    "passwordHash": "scrypt$c7952bf3392fdc082110a4d2caaafa46$db7205943c635738ba5e18e7deea10959daea1b8835f1cbde07dfd4112fde0241c50e28cd27c2503cad2dc990762d4d3615ba2f607b5f2fb24de5750d007121e",
+    "pharmacyId": "p1",
+    "pharmacyName": "صيدلية الشفاء (الطارف مركز - صيدليتك الحالية)"
+  },
+  {
+    "id": "u4",
+    "email": "ibnrushd@sauverpharm.dz",
+    "name": "د. توفيق ابن رشد",
+    "phone": "038 64 55 99",
+    "role": "pharmacist",
+    "passwordHash": "rushd123",
+    "pharmacyId": "p2",
+    "pharmacyName": "صيدلية ابن رشد (القالة)"
+  },
+  {
+    "id": "u5",
+    "email": "patient1@gmail.com",
+    "name": "محمد بن علي",
+    "phone": "0770123456",
+    "role": "consumer",
+    "passwordHash": "patient123"
+  },
+  {
+    "id": "u6",
+    "email": "patient2@gmail.com",
+    "name": "ليلى العلمي",
+    "phone": "0770654321",
+    "role": "consumer",
+    "passwordHash": "patient123"
+  }
+]

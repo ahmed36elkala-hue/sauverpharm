@@ -1,0 +1,49 @@
+[
+  {
+    "id": "r1",
+    "medicineId": "m8",
+    "medicineName": "Glucagen Hypokit (حقنة سكري)",
+    "pharmacyName": "صيدلية الشفاء (الطارف مركز)",
+    "consumerName": "محمد بن علي",
+    "consumerPhone": "0770123456",
+    "quantity": 1,
+    "pickupTime": "18:00",
+    "status": "pending",
+    "code": "SP-7289",
+    "reservationDate": "2026-05-19T22:00:00Z"
+  },
+  {
+    "id": "res_9223",
+    "medicineId": "m1",
+    "medicineName": "Doliprane 1000mg (باراسيتامول)",
+    "pharmacyName": "صيدلية الشفاء (الطارف مركز)",
+    "consumerName": "صهيب برشني",
+    "consumerPhone": "0671234567",
+    "consumerEmail": "souhiebbrichni317@gmail.com",
+    "quantity": 2,
+    "pickupTime": "17:00",
+    "status": "pending",
+    "code": "SP-4077",
+    "reservationDate": "2026-11-09T12:20:31.152Z",
+    "paymentMethod": "cash",
+    "paymentStatus": "unpaid",
+    "paymentTransactionId": ""
+  },
+  {
+    "id": "res_5628",
+    "medicineId": "m1",
+    "medicineName": "Doliprane 1000mg (باراسيتامول)",
+    "pharmacyName": "صيدلية الشفاء (الطارف مركز)",
+    "consumerName": "أيمن فاروق",
+    "consumerPhone": "0671998877",
+    "consumerEmail": "patient@test.com",
+    "quantity": 1,
+    "pickupTime": "15:00",
+    "status": "pending",
+    "code": "SP-2606",
+    "reservationDate": "2026-11-09T12:28:45.370Z",
+    "paymentMethod": "cash",
+    "paymentStatus": "unpaid",
+    "paymentTransactionId": ""
+  }
+]

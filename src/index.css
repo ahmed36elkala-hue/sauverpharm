@@ -1,0 +1,61 @@
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Cairo", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* High Density Theme Custom Utilities and Micro-tweaks */
+body {
+  font-family: var(--font-sans);
+  background-color: #f8fafc;
+}
+
+/* Highly packed table elements styling */
+th, td {
+  padding: 0.625rem 0.75rem !important;
+  font-size: 0.8rem !important;
+}
+
+/* Custom cards */
+.density-card {
+  background-color: #ffffff;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+}
+
+.density-sidebar {
+  background-color: #0f172a; /* Slate 900 */
+}
+
+/* Eye-catching premium background animations */
+@keyframes pulse-slow {
+  0%, 100% {
+    transform: scale(1) translateY(0px);
+    opacity: 0.08;
+  }
+  50% {
+    transform: scale(1.08) translateY(-15px);
+    opacity: 0.14;
+  }
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-pulse-slow {
+  animation: pulse-slow 12s ease-in-out infinite;
+}
+
+.animate-spin-slow {
+  animation: spin-slow 25s linear infinite;
+}
+

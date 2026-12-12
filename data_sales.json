@@ -1,0 +1,32 @@
+[
+  {
+    "id": "s1",
+    "medicineId": "m1",
+    "medicineName": "Doliprane 1000mg (باراسيتامول)",
+    "quantity": 2,
+    "price": 210,
+    "totalPrice": 420,
+    "date": "2026-05-18T10:30:00Z",
+    "invoiceNo": "INV-2026-001"
+  },
+  {
+    "id": "s2",
+    "medicineId": "m3",
+    "medicineName": "Augmentin 1g (مضاد حيوي)",
+    "quantity": 1,
+    "price": 890,
+    "totalPrice": 890,
+    "date": "2026-05-19T14:20:00Z",
+    "invoiceNo": "INV-2026-002"
+  },
+  {
+    "id": "s3",
+    "medicineId": "m4",
+    "medicineName": "Loxen 50mg (أمبولات ضغط استعجالي)",
+    "quantity": 3,
+    "price": 1450,
+    "totalPrice": 4350,
+    "date": "2026-05-19T21:45:00Z",
+    "invoiceNo": "INV-2026-003"
+  }
+]
