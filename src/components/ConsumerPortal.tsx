@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { 
   Search, AlertCircle, MapPin, Calendar, Clock, Check, 
   Sparkles, ShieldAlert, Phone, Trash2, Plus, Minus, Filter, ClipboardList, X, Map as MapIcon, List
@@ -6,6 +6,13 @@ import {
 import { Medicine, Reservation, Pharmacy, ReservationCreateResponse, ReservationNotification } from "../types";
 import { getApiUrl } from "../utils/api";
 import MedicalMap from "./MedicalMap";
+import {
+  formatFreshnessLabel,
+  getPharmacistApprovedAlternatives,
+  matchesMedicineSearch,
+  summarizeBatchAvailability,
+} from "../services/medicineDomain";
+import { APP_TEXT } from "../utils/i18n";
 
 interface ConsumerPortalProps {
   medicines: Medicine[];
@@ -117,10 +124,14 @@ export default function ConsumerPortal({
   language = "ar",
 }: ConsumerPortalProps) {
   const navT = portalNavLabels[language] || portalNavLabels.ar;
+  const i18n = APP_TEXT[language] || APP_TEXT.ar;
   const [searchInputValue, setSearchInputValue] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [activeCategory, setActiveCategory] = useState<string>("all");
+  const [selectedCommune, setSelectedCommune] = useState<string>("all");
+  const [onDutyOnly, setOnDutyOnly] = useState<boolean>(false);
   const [inStockOnly, setInStockOnly] = useState<boolean>(false);
+  const [expandedAltMedIds, setExpandedAltMedIds] = useState<Record<string, boolean>>({});
   const [activeTab, setActiveTab] = useState<"search" | "pharmacies" | "reservations">("search");
   const [pharmaciesView, setPharmaciesView] = useState<"list" | "map">("list");
   
@@ -152,35 +163,91 @@ export default function ConsumerPortal({
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
 
-  const categories = [
-    { key: "all", name: "كل الأدوية 📋" },
-    { key: "emergency", name: "حالات طارئة 🚨" },
-    { key: "chronic", name: "الأمراض المزمنة 💊" },
-    { key: "cardiac", name: "أدوية القلب والشرايين ❤️" },
-    { key: "antibiotic", name: "مضادات حيوية 🛡️" },
-    { key: "general", name: "عام ومسكنات 🩹" }
-  ];
+  const categories =
+    language === "fr"
+      ? [
+          { key: "all", name: "Tous" },
+          { key: "emergency", name: "Urgences" },
+          { key: "chronic", name: "Chroniques" },
+          { key: "cardiac", name: "Cardiologie" },
+          { key: "antibiotic", name: "Antibiotiques" },
+          { key: "general", name: "Général" },
+        ]
+      : language === "en"
+        ? [
+            { key: "all", name: "All" },
+            { key: "emergency", name: "Emergency" },
+            { key: "chronic", name: "Chronic" },
+            { key: "cardiac", name: "Cardiac" },
+            { key: "antibiotic", name: "Antibiotics" },
+            { key: "general", name: "General" },
+          ]
+        : [
+            { key: "all", name: "كل الأدوية" },
+            { key: "emergency", name: "حالات طارئة" },
+            { key: "chronic", name: "الأمراض المزمنة" },
+            { key: "cardiac", name: "القلب والشرايين" },
+            { key: "antibiotic", name: "مضادات حيوية" },
+            { key: "general", name: "عام ومسكنات" },
+          ];
+
+  const availableCommunes = Array.from(
+    new Set(pharmacies.map((p) => (p.district || "الطارف").trim()).filter(Boolean))
+  );
 
   // Pick up time slots for simplicity
   const timeSlots = ["09:00", "11:00", "14:00", "16:00", "18:00", "20:00", "22:00"];
 
   const nowTs = Date.now();
-  const isMedicineExpired = (med: Medicine) => {
-    const expTs = new Date(med.expiryDate).getTime();
-    return !isNaN(expTs) && expTs <= nowTs;
-  };
+  const resolveMedPharmacy = (med: Medicine): Pharmacy | undefined =>
+    pharmacies.find((p) => p.id === med.pharmacyId) || pharmacies[0];
 
-  // Filter medicines
-  const filteredMeds = medicines.filter(m => {
-    const q = searchTerm.trim().toLowerCase();
-    const matchesSearch = !q ||
-      (m.name || "").toLowerCase().includes(q) || 
-      (m.barcode || "").includes(searchTerm.trim()) ||
-      (m.manufacturer || "").toLowerCase().includes(q);
-    const matchesCategory = activeCategory === "all" || m.category === activeCategory;
-    const matchesStock = !inStockOnly || (m.quantity > 0 && !isMedicineExpired(m));
-    return matchesSearch && matchesCategory && matchesStock;
+  const filteredPharmacies = pharmacies.filter((p) => {
+    const matchesCommune = selectedCommune === "all" || (p.district || "الطارف").trim() === selectedCommune;
+    const matchesDuty = !onDutyOnly || Boolean(p.isOnDuty);
+    return matchesCommune && matchesDuty;
   });
+
+  // Smart filter by trade name, active ingredient, dosage, manufacturer, barcode, commune, duty & stock
+  const filteredMeds = medicines.filter((m) => {
+    const matchesSearch = matchesMedicineSearch(m, searchTerm);
+    const matchesCategory = activeCategory === "all" || m.category === activeCategory;
+    const batchSummary = summarizeBatchAvailability(m, nowTs);
+    const matchesStock = !inStockOnly || batchSummary.usableQuantity > 0;
+    const hostPharm = resolveMedPharmacy(m);
+    const matchesCommune =
+      selectedCommune === "all" || (hostPharm?.district || "الطارف").trim() === selectedCommune;
+    const matchesDuty = !onDutyOnly || Boolean(hostPharm?.isOnDuty);
+    return matchesSearch && matchesCategory && matchesStock && matchesCommune && matchesDuty;
+  });
+
+  // Debounced anonymous demand signal telemetry (zero PII: medicine name/category, availability, commune)
+  const lastLoggedQueryRef = useRef<string>("");
+  useEffect(() => {
+    const q = searchTerm.trim();
+    if (q.length < 3) return;
+    const signalKey = `${q.toLowerCase()}|${activeCategory}|${selectedCommune}`;
+    const timer = setTimeout(() => {
+      if (lastLoggedQueryRef.current === signalKey) return;
+      lastLoggedQueryRef.current = signalKey;
+      const firstMatch = filteredMeds[0];
+      const hasAvailable = filteredMeds.some((m) => summarizeBatchAvailability(m, Date.now()).usableQuantity > 0);
+      const defaultCommune =
+        selectedCommune !== "all" ? selectedCommune : pharmacies[0]?.district || "الطارف";
+      fetch(getApiUrl("/api/analytics/demand-signal"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          commune: defaultCommune,
+          medicineId: firstMatch?.id,
+          medicineName: firstMatch?.name || q,
+          category: firstMatch?.category || (activeCategory !== "all" ? activeCategory : "general"),
+          available: hasAvailable,
+        }),
+      }).catch(() => {});
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [searchTerm, activeCategory, selectedCommune]);
 
   const handleOpenBooking = (med: Medicine) => {
     // Attempt to prefill name from local state if saved previously
@@ -377,12 +444,12 @@ export default function ConsumerPortal({
           {/* Quick Filters Group */}
           <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-xs space-y-4">
             {/* Live Instant Search Bar with Clear button */}
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
-                <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-5 h-5" />
+                <Search className={`absolute top-1/2 -translate-y-1/2 text-slate-400 w-5 h-5 ${language === "ar" ? "right-3.5" : "left-3.5"}`} />
                 <input
                   type="text"
-                  placeholder="اكتب اسم الدواء أو مادته الفعالة أو الباركود هنا..."
+                  placeholder={i18n.searchPlaceholderCitizen}
                   value={searchInputValue}
                   onChange={(e) => {
                     setSearchInputValue(e.target.value);
@@ -393,7 +460,9 @@ export default function ConsumerPortal({
                       setSearchTerm(searchInputValue);
                     }
                   }}
-                  className="w-full text-right pr-11 pl-10 py-3 bg-slate-50 border border-slate-200 focus:outline-[#059669] rounded-xl text-xs font-bold focus:bg-white text-slate-800"
+                  className={`w-full py-3 bg-slate-50 border border-slate-200 focus:outline-emerald-600 rounded-xl text-xs font-bold focus:bg-white text-slate-800 ${
+                    language === "ar" ? "text-right pr-11 pl-10" : "text-left pl-11 pr-10"
+                  }`}
                 />
                 {searchInputValue && (
                   <button
@@ -402,8 +471,10 @@ export default function ConsumerPortal({
                       setSearchInputValue("");
                       setSearchTerm("");
                     }}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 rounded-full cursor-pointer"
-                    aria-label="مسح البحث"
+                    className={`absolute top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 rounded-full cursor-pointer ${
+                      language === "ar" ? "left-3" : "right-3"
+                    }`}
+                    aria-label="Clear search"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -412,29 +483,59 @@ export default function ConsumerPortal({
               <button
                 type="button"
                 onClick={() => setSearchTerm(searchInputValue)}
-                className="px-6 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black cursor-pointer flex items-center justify-center gap-1 shrink-0"
+                className="px-6 py-3 sm:py-0 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
               >
-                <span>بحث 🔍</span>
+                <Search className="w-4 h-4" />
+                <span>{language === "ar" ? "بحث ذكي" : language === "fr" ? "Rechercher" : "Search"}</span>
               </button>
             </div>
 
-            {/* Flat easy horizontal categories + In-Stock Toggle */}
-            <div className="space-y-2">
+            {/* Location (Commune), On-Duty Pharmacy & Availability Filters */}
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between flex-wrap gap-2">
-                <span className="text-[10px] font-black text-slate-400 block">تصنيفات عاجلة ومقترحة:</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={selectedCommune}
+                    onChange={(e) => setSelectedCommune(e.target.value)}
+                    aria-label={i18n.allCommunes}
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-50 border border-slate-200 text-slate-700 focus:outline-emerald-600 cursor-pointer"
+                  >
+                    <option value="all">{i18n.allCommunes}</option>
+                    {availableCommunes.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setOnDutyOnly(!onDutyOnly)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                      onDutyOnly
+                        ? "bg-teal-50 border-teal-400 text-teal-900"
+                        : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{i18n.onDutyOnly}</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setInStockOnly(!inStockOnly)}
-                  className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
                     inStockOnly
-                      ? "bg-emerald-50 border-emerald-300 text-emerald-800"
-                      : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
+                      ? "bg-emerald-50 border-emerald-400 text-emerald-900"
+                      : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
                   }`}
                 >
-                  <Filter className="w-3 h-3" />
+                  <Filter className="w-3.5 h-3.5" />
                   <span>{navT.inStockOnly}</span>
                 </button>
               </div>
+
               <div className="flex flex-wrap gap-2">
                 {categories.map((cat) => (
                   <button
@@ -457,75 +558,161 @@ export default function ConsumerPortal({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredMeds.length > 0 ? (
               filteredMeds.map((med) => {
-                const inStock = med.quantity > 0;
-                const expired = isMedicineExpired(med);
-                const isBookable = inStock && !expired;
+                const batchSummary = summarizeBatchAvailability(med, nowTs);
+                const usableQty = batchSummary.usableQuantity;
+                const expiredOnly = usableQty === 0 && batchSummary.expiredQuantity > 0;
+                const isBookable = usableQty > 0;
+                const hostPharm = resolveMedPharmacy(med);
+                const approvedAlts = getPharmacistApprovedAlternatives(med);
+                const showAlts = Boolean(expandedAltMedIds[med.id]);
+
                 return (
-                  <div 
+                  <div
                     key={med.id}
-                    className="bg-white rounded-2xl border border-slate-100 shadow-xs p-5 hover:border-emerald-200 transition-all flex flex-col justify-between space-y-4"
+                    className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 hover:border-emerald-300 transition-all flex flex-col justify-between space-y-4"
                   >
-                    <div className="space-y-2">
-                      <div className="flex justify-between items-start gap-2">
-                        {/* Status tag */}
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                          expired
-                            ? "bg-rose-100 text-rose-900 border border-rose-300"
-                            : inStock 
-                            ? "bg-emerald-50 text-emerald-800 border border-emerald-200/55" 
-                            : "bg-rose-50 text-rose-800 border border-rose-200/50"
-                        }`}>
-                          {expired ? "⛔ منتهي الصلاحية" : inStock ? `🟢 متوفر (${med.quantity} وحدة)` : "❌ غير متوفر بالمخزن"}
+                    <div className="space-y-2.5">
+                      <div className="flex justify-between items-start gap-2 flex-wrap">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums border ${
+                            expiredOnly
+                              ? "bg-rose-50 text-rose-900 border-rose-300"
+                              : usableQty > 5
+                                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                : usableQty > 0
+                                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                                  : "bg-rose-50 text-rose-800 border-rose-200"
+                          }`}
+                        >
+                          {expiredOnly
+                            ? i18n.expiredBlockedBadge
+                            : usableQty > 5
+                              ? `${i18n.availableBadge} (${usableQty})`
+                              : usableQty > 0
+                                ? `${i18n.lowStockBadge} (${usableQty})`
+                                : i18n.outOfStockBadge}
                         </span>
-                        
-                        {/* Category tag */}
-                        <span className="text-[9.5px] bg-slate-100 text-slate-600 font-bold px-2 py-0.5 rounded-md">
-                          {med.category === "emergency" ? "حالة مستعجلة 🚨" : med.category === "chronic" ? "مرض مزمن 💊" : med.category === "cardiac" ? "القلب والشرايين ❤️" : med.category === "antibiotic" ? "مضاد حيوي 🛡️" : "عام ومسكن 🩹"}
-                        </span>
+
+                        {hostPharm && (
+                          <span
+                            className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${
+                              hostPharm.isOnDuty
+                                ? "bg-teal-50 text-teal-800 border-teal-200"
+                                : "bg-slate-50 text-slate-600 border-slate-200"
+                            }`}
+                          >
+                            {hostPharm.isOnDuty ? i18n.onDutyBadge : i18n.regularHoursBadge} • {hostPharm.district || "الطارف"}
+                          </span>
+                        )}
                       </div>
 
                       <div className="space-y-1">
                         <h4 className="text-base font-extrabold text-slate-900">{med.name}</h4>
-                        <p className="text-xs text-slate-400 font-medium">الشركة المنتجة: {med.manufacturer} • الرمز: {med.barcode}</p>
+                        {med.activeIngredient && (
+                          <p className="text-xs font-bold text-emerald-800">
+                            {i18n.activeIngredientLabel} {med.activeIngredient}
+                            {med.dosageForm ? ` • ${med.dosageForm}` : ""}
+                          </p>
+                        )}
+                        <p className="text-xs text-slate-500 font-medium tabular-nums">
+                          {med.manufacturer} • {med.barcode}
+                          {hostPharm ? ` • ${hostPharm.name}` : ""}
+                        </p>
                       </div>
 
-                      {/* Display Location / Rack info */}
-                      {med.rackLocation && (
-                        <p className="text-[11px] bg-indigo-50/50 text-indigo-800 font-bold px-2.5 py-1 rounded-lg inline-block">
-                          📍 الرف والموقع بالصيدلية: {med.rackLocation}
-                        </p>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-semibold">
+                        <span className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+                          <Clock className="w-3 h-3 text-emerald-600" />
+                          <span>
+                            {i18n.lastUpdatedLabel} {formatFreshnessLabel(med.lastUpdatedAt, language, nowTs)}
+                          </span>
+                        </span>
+                        {med.rackLocation && (
+                          <span className="bg-slate-50 border border-slate-200 text-slate-700 px-2 py-0.5 rounded-md">
+                            📍 {med.rackLocation}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Pharmacist-Approved Alternatives ONLY (No Automatic Substitution) */}
+                      {approvedAlts.length > 0 && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedAltMedIds((prev) => ({ ...prev, [med.id]: !prev[med.id] }))
+                            }
+                            className="text-[11px] font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1 rounded-lg cursor-pointer transition-colors"
+                          >
+                            {i18n.approvedAltsTitle} ({approvedAlts.length}) {showAlts ? "▲" : "▼"}
+                          </button>
+
+                          {showAlts && (
+                            <div className="mt-2 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
+                              <p className="text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2 font-bold leading-relaxed">
+                                {i18n.approvedAltsDisclaimer}
+                              </p>
+                              {approvedAlts.map((alt, aIdx) => (
+                                <div key={aIdx} className="bg-white border border-slate-200 rounded-lg p-2 space-y-0.5">
+                                  <div className="font-extrabold text-slate-900">{alt.name}</div>
+                                  {alt.activeIngredient && (
+                                    <div className="text-emerald-700 font-semibold">{alt.activeIngredient}</div>
+                                  )}
+                                  {alt.note && <div className="text-slate-600">{alt.note}</div>}
+                                  <div className="text-[10px] text-slate-400 font-mono">
+                                    ✓ {alt.approvedBy}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-50 gap-4">
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-100 gap-4">
                       <div>
-                        <span className="text-[10px] text-slate-400 block">السعر المقنن للجمهور:</span>
-                        <span className="text-sm font-black text-slate-800">{(Number(med.price) || 0).toFixed(1)} دج</span>
+                        <span className="text-[10px] text-slate-500 block">
+                          {language === "ar" ? "السعر المقنن للجمهور:" : language === "fr" ? "Prix public :" : "Public Price:"}
+                        </span>
+                        <span className="text-sm font-black text-slate-900 tabular-nums">
+                          {(Number(med.price) || 0).toFixed(1)} {language === "ar" ? "دج" : "DZD"}
+                        </span>
                       </div>
 
-                      <button
-                        onClick={() => handleOpenBooking(med)}
-                        disabled={!isBookable}
-                        className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all shadow-xs ${
-                          isBookable
-                            ? "bg-emerald-600 hover:bg-emerald-700 text-white select-none cursor-pointer"
-                            : "bg-slate-100 text-slate-400 cursor-not-allowed"
-                        }`}
-                      >
-                        {expired ? "منتهي الصلاحية" : inStock ? "حجز الدواء فوراً ⚡" : "دواؤك غير متوفر"}
-                      </button>
+                      <div className="text-left">
+                        <button
+                          onClick={() => handleOpenBooking(med)}
+                          disabled={!isBookable}
+                          className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all shadow-xs ${
+                            isBookable
+                              ? "bg-emerald-600 hover:bg-emerald-700 text-white select-none cursor-pointer"
+                              : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                          }`}
+                        >
+                          {expiredOnly
+                            ? i18n.expiredBlockedBadge
+                            : isBookable
+                              ? language === "ar"
+                                ? "طلب حجز (بانتظار الصيدلي)"
+                                : language === "fr"
+                                  ? "Réserver (confirmation requise)"
+                                  : "Request Reservation"
+                              : i18n.outOfStockBadge}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
               })
             ) : (
-              <div className="col-span-full bg-white rounded-2xl border border-slate-100 p-12 text-center space-y-3">
+              <div className="col-span-full bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
                 <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center mx-auto text-rose-500">
                   <ShieldAlert className="w-8 h-8" />
                 </div>
-                <h4 className="text-sm font-black text-slate-800">لم نجد الدواء الذي تبحث عنه حالياً</h4>
+                <h4 className="text-sm font-black text-slate-800">{i18n.noResultsTitle}</h4>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
-                  نوصي بإدخال الاسم بدقة بالفرنسية مثل Doliprane أو Amoxicillin للتحقق من المزامنة الفورية.
+                  {i18n.noResultsSubtitle}
                 </p>
               </div>
             )}
@@ -536,94 +723,142 @@ export default function ConsumerPortal({
       {/* PHARMACIES TAB CONTENT */}
       {activeTab === "pharmacies" && (
         <div className="space-y-4">
-          <div className="bg-white p-5 rounded-2xl border border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <h3 className="text-sm font-black text-slate-800">دليل وبيانات صيدليات الولاية</h3>
-              <p className="text-xs text-slate-500">
-                تواصل مباشرة مع الصيدليات عبر الهاتف أو استعرض مواقعها على الخريطة التفاعلية لولاية الطارف.
-              </p>
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-slate-900">
+                  {language === "ar"
+                    ? "دليل الصيدليات والمناوبات الليلية"
+                    : language === "fr"
+                      ? "Annuaire des pharmacies et gardes"
+                      : "Pharmacies & On-Duty Directory"}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {language === "ar"
+                    ? "تصفية حسب البلدية أو الصيدليات المناوبة مع المسار والمعلومات المحدّثة."
+                    : language === "fr"
+                      ? "Filtrez par commune ou pharmacies de garde avec itinéraire."
+                      : "Filter by commune or on-duty pharmacies with direct directions."}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0 self-start">
+                <button
+                  type="button"
+                  onClick={() => setPharmaciesView("list")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
+                    pharmaciesView === "list" ? "bg-white text-emerald-800 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>{navT.viewList}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPharmaciesView("map")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
+                    pharmaciesView === "map" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  <span>{navT.viewMap}</span>
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0 self-start">
+
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+              <select
+                value={selectedCommune}
+                onChange={(e) => setSelectedCommune(e.target.value)}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-50 border border-slate-200 text-slate-700 cursor-pointer"
+              >
+                <option value="all">{i18n.allCommunes}</option>
+                {availableCommunes.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+
               <button
                 type="button"
-                onClick={() => setPharmaciesView("list")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
-                  pharmaciesView === "list" ? "bg-white text-emerald-800 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                onClick={() => setOnDutyOnly(!onDutyOnly)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                  onDutyOnly
+                    ? "bg-teal-50 border-teal-400 text-teal-900"
+                    : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
                 }`}
               >
-                <List className="w-3.5 h-3.5" />
-                <span>{navT.viewList}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPharmaciesView("map")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all ${
-                  pharmaciesView === "map" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                <MapIcon className="w-3.5 h-3.5" />
-                <span>{navT.viewMap}</span>
+                <Clock className="w-3.5 h-3.5" />
+                <span>{i18n.onDutyOnly}</span>
               </button>
             </div>
           </div>
 
           {pharmaciesView === "map" ? (
             <MedicalMap
-              pharmacies={pharmacies}
+              pharmacies={filteredPharmacies}
               medicines={medicines}
               language={language}
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {pharmacies.map((pharmacy) => (
+              {filteredPharmacies.map((pharmacy) => (
                 <div 
                   key={pharmacy.id}
-                  className="bg-white rounded-2xl border border-slate-100 p-5 shadow-xs flex flex-col justify-between space-y-4"
+                  className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between space-y-4"
                 >
                   <div className="space-y-2.5">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 bg-emerald-50 text-emerald-700 rounded-xl flex items-center justify-center text-sm font-extrabold">
-                        🏥
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 bg-emerald-50 text-emerald-700 rounded-xl flex items-center justify-center text-sm font-extrabold">
+                          🏥
+                        </div>
+                        <div>
+                          <h4 className="text-[14px] font-black text-slate-800">{pharmacy.name}</h4>
+                          <p className="text-[10.5px] text-teal-700 font-bold">{pharmacy.district || "الطارف"}</p>
+                        </div>
                       </div>
-                      <div>
-                        <h4 className="text-[14px] font-black text-slate-800">{pharmacy.name}</h4>
-                        <p className="text-[10px] text-teal-700 font-bold">البلدية: {pharmacy.district || "الطارف مركز"}</p>
-                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2.5 py-1 rounded-md border ${
+                          pharmacy.isOnDuty
+                            ? "bg-teal-50 text-teal-900 border-teal-300"
+                            : "bg-slate-50 text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {pharmacy.isOnDuty ? i18n.onDutyBadge : i18n.regularHoursBadge}
+                      </span>
                     </div>
 
                     <p className="text-xs text-slate-500 flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span>{pharmacy.address}</span>
                     </p>
+                    <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{pharmacy.dutySchedule || "08:00 - 19:30"}</span>
+                      <span>•</span>
+                      <span>{i18n.lastUpdatedLabel} {formatFreshnessLabel(pharmacy.lastStockSyncAt, language, nowTs)}</span>
+                    </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[10px] text-emerald-800 bg-emerald-50 font-bold px-2.5 py-1 rounded-md border border-emerald-200">
-                      مفتوح الآن 🟢 (مناوبة 24/7)
-                    </span>
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&destination=${pharmacy.lat},${pharmacy.lng}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-black transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{language === "ar" ? "المسار بالخريطة" : language === "fr" ? "Itinéraire" : "Directions"}</span>
+                    </a>
 
-                    <div className="flex items-center gap-1.5">
-                      {/* Real Google Maps Directions */}
-                      <a
-                        href={`https://www.google.com/maps/dir/?api=1&destination=${pharmacy.lat},${pharmacy.lng}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-black transition-colors flex items-center gap-1 cursor-pointer"
-                        title="فتح الاتجاهات على خرائط Google"
-                      >
-                        <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>المسار بالخريطة</span>
-                      </a>
-
-                      {/* Direct Call */}
-                      <a 
-                        href={`tel:${(pharmacy.phone || "").replace(/[\s\-]/g, "")}`}
-                        className="px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 hover:text-emerald-800 rounded-xl text-xs font-black transition-colors flex items-center gap-1 cursor-pointer"
-                      >
-                        <Phone className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>اتصال</span>
-                      </a>
-                    </div>
+                    <a 
+                      href={`tel:${(pharmacy.phone || "").replace(/[\s\-]/g, "")}`}
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-slate-800 hover:text-emerald-800 rounded-xl text-xs font-black transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{language === "ar" ? "اتصال" : language === "fr" ? "Appeler" : "Call"}</span>
+                    </a>
                   </div>
                 </div>
               ))}
@@ -918,12 +1153,11 @@ export default function ConsumerPortal({
 
                   <div className="space-y-1.5 font-sans">
                     <label className="text-xs font-black text-slate-700 flex justify-between items-center">
-                      <span>البريد الإلكتروني لتلقي إشعارات الحجز الفورية:</span>
-                      <span className="text-[10.5px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-md">إرسال تلقائي ⚡</span>
+                      <span>البريد الإلكتروني لتلقي إشعارات الحجز (اختياري):</span>
+                      <span className="text-[10.5px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-md">إشعار تلقائي</span>
                     </label>
                     <input
                       type="email"
-                      required
                       placeholder="مثال: patient@email.com"
                       value={resForm.consumerEmail}
                       onChange={(e) => setResForm({ ...resForm, consumerEmail: e.target.value })}
@@ -939,12 +1173,15 @@ export default function ConsumerPortal({
                       <div className="flex items-center gap-2 justify-end">
                         <button
                           type="button"
-                          onClick={() => setResForm({ ...resForm, quantity: Math.min(selectedMed.quantity, resForm.quantity + 1) })}
+                          onClick={() => {
+                            const maxUsable = Math.max(1, summarizeBatchAvailability(selectedMed, nowTs).usableQuantity);
+                            setResForm({ ...resForm, quantity: Math.min(maxUsable, resForm.quantity + 1) });
+                          }}
                           className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-extrabold flex items-center justify-center cursor-pointer select-none"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="w-10 text-center font-bold font-sans text-xs">{resForm.quantity}</span>
+                        <span className="w-10 text-center font-bold font-sans text-xs tabular-nums">{resForm.quantity}</span>
                         <button
                           type="button"
                           onClick={() => setResForm({ ...resForm, quantity: Math.max(1, resForm.quantity - 1) })}
@@ -981,12 +1218,12 @@ export default function ConsumerPortal({
                       {isSubmitting ? (
                         <>
                           <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>جاري تأكيد حجزك الآمن...</span>
+                          <span>جاري إرسال طلب الحجز...</span>
                         </>
                       ) : (
                         <>
                           <Check className="w-4 h-4" />
-                          <span>تأكيد وحجز الآن</span>
+                          <span>إرسال طلب الحجز للصيدلية</span>
                         </>
                       )}
                     </button>
@@ -998,9 +1235,9 @@ export default function ConsumerPortal({
                     🎉
                   </div>
                   <div className="space-y-1">
-                    <h4 className="text-base font-black text-slate-800">تم تسجيل وتأكيد حجز الدواء بنجاح!</h4>
-                    <p className="text-xs text-slate-500">
-                      تم تثبيت الحجز بالصيدلية وحفظ وحدتك العلاجية.
+                    <h4 className="text-base font-black text-slate-800">تم تسجيل طلب الحجز بنجاح!</h4>
+                    <p className="text-xs text-slate-600">
+                      {i18n.pendingConfirmHint} — ستصلك حالة التجهيز عند تأكيد الصيدلي.
                     </p>
                   </div>
 
@@ -1051,7 +1288,7 @@ export default function ConsumerPortal({
                               "modal-sms",
                               "sms",
                               resForm.consumerPhone,
-                              `منصة SauverPharm: مرحباً ${resForm.consumerName}، تم تأكيد حجزك لدواء ${selectedMed.name} (${resForm.quantity} علبة) بكود: ${bookingSuccessCode}. وقت الاستلام: ${resForm.pickupTime}.`,
+                              `منصة SauverPharm: مرحباً ${resForm.consumerName}، تم تسجيل طلب حجزك لدواء ${selectedMed.name} (${resForm.quantity} علبة) بكود: ${bookingSuccessCode} بانتظار تأكيد الصيدلي. وقت الاستلام المقترح: ${resForm.pickupTime}.`,
                               bookingSuccessCode
                             )}
                             className={`px-2.5 py-1.5 rounded-lg text-[10.5px] font-black cursor-pointer transition-colors ${
@@ -1065,7 +1302,7 @@ export default function ConsumerPortal({
 
                           <a
                             href={`sms:${resForm.consumerPhone.replace(/[\s\-]/g, "")}?body=${encodeURIComponent(
-                              `منصة SauverPharm 🇩🇿: مرحباً ${resForm.consumerName}، تم تأكيد حجزك لدواء "${selectedMed.name}" (${resForm.quantity} علبة) بصيدلية الشفاء. كود الاستلام: ${bookingSuccessCode}. وقت الاستلام: ${resForm.pickupTime}.`
+                              `منصة SauverPharm 🇩🇿: مرحباً ${resForm.consumerName}، تم تسجيل طلب حجزك لدواء "${selectedMed.name}" (${resForm.quantity} علبة)${lastCreatedRes?.pharmacyName ? ` لدى ${lastCreatedRes.pharmacyName}` : ""} بانتظار تأكيد الصيدلي. كود المتابعة: ${bookingSuccessCode}. الوقت المقترح: ${resForm.pickupTime}.`
                             )}`}
                             className={`px-2.5 py-1.5 rounded-lg text-[10.5px] font-black transition-colors ${
                               lastNotification?.smsSent
@@ -1112,7 +1349,7 @@ export default function ConsumerPortal({
                               "modal-wa",
                               "whatsapp",
                               resForm.consumerPhone,
-                              `*تأكيد حجز دواء - منصة SauverPharm* 🇩🇿\n\nالمريض: *${resForm.consumerName}*\nالدواء: *${selectedMed.name}*\nالكمية: *${resForm.quantity} علبة*\nكود الاستلام: *${bookingSuccessCode}*\nالوقت المفضل: *${resForm.pickupTime}*`,
+                              `*طلب حجز دواء (بانتظار تأكيد الصيدلي) - SauverPharm* 🇩🇿\n\nالمريض: *${resForm.consumerName}*\nالدواء: *${selectedMed.name}*\nالكمية: *${resForm.quantity} علبة*\nكود المتابعة: *${bookingSuccessCode}*\nالوقت المقترح: *${resForm.pickupTime}*`,
                               bookingSuccessCode
                             )}
                             className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10.5px] font-black cursor-pointer transition-colors"
@@ -1122,7 +1359,7 @@ export default function ConsumerPortal({
 
                           <a
                             href={`https://wa.me/${(lastNotification?.phoneTarget || resForm.consumerPhone).replace(/^0/, "213").replace(/[^0-9]/g, "")}?text=${encodeURIComponent(
-                              `*تأكيد حجز دواء - منصة SauverPharm* 🇩🇿\n\nالمريض: *${resForm.consumerName}*\nالدواء: *${selectedMed.name}*\nالكمية: *${resForm.quantity} علبة*\nكود الاستلام: *${bookingSuccessCode}*\nالوقت المفضل: *${resForm.pickupTime}*\nالصيدلية: *${lastCreatedRes?.pharmacyName || "صيدلية الشفاء (الطارف مركز)"}*\n\nيرجى إبراز هذا الكود عند الاستلام.`
+                              `*طلب حجز دواء (بانتظار تأكيد الصيدلي) - SauverPharm* 🇩🇿\n\nالمريض: *${resForm.consumerName}*\nالدواء: *${selectedMed.name}*\nالكمية: *${resForm.quantity} علبة*\nكود المتابعة: *${bookingSuccessCode}*\nالوقت المقترح: *${resForm.pickupTime}*\nالصيدلية: *${lastCreatedRes?.pharmacyName || "الصيدلية المختارة"}*\n\nيرجى إبراز هذا الكود بعد تأكيد الصيدلي.`
                             )}`}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -1163,9 +1400,9 @@ export default function ConsumerPortal({
                                 "modal-email",
                                 "email",
                                 resForm.consumerEmail,
-                                `مرحباً ${resForm.consumerName}، تم تأكيد حجز دواء "${selectedMed.name}" (${resForm.quantity} علبة) بكود الاستلام: ${bookingSuccessCode}. وقت الاستلام: ${resForm.pickupTime}.`,
+                                `مرحباً ${resForm.consumerName}، تم تسجيل طلب حجز دواء "${selectedMed.name}" (${resForm.quantity} علبة) بكود المتابعة: ${bookingSuccessCode} بانتظار تأكيد الصيدلي. الوقت المقترح: ${resForm.pickupTime}.`,
                                 bookingSuccessCode,
-                                `تأكيد حجز دواء: ${selectedMed.name} - كود: ${bookingSuccessCode}`
+                                `طلب حجز دواء: ${selectedMed.name} - كود: ${bookingSuccessCode}`
                               )}
                               className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[10.5px] font-black cursor-pointer transition-colors"
                             >
@@ -1173,9 +1410,9 @@ export default function ConsumerPortal({
                             </button>
                             <a
                               href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(resForm.consumerEmail || "")}&su=${encodeURIComponent(
-                                `تأكيد حجز دواء: ${selectedMed.name} - كود: ${bookingSuccessCode}`
+                                `طلب حجز دواء: ${selectedMed.name} - كود: ${bookingSuccessCode}`
                               )}&body=${encodeURIComponent(
-                                `السلام عليكم ورحمة الله وبركاته،\n\nالسيد(ة): ${resForm.consumerName}\nتم تأكيد حجزكم لدواء "${selectedMed.name}" (${resForm.quantity} علبة) بنجاح عبر منصة SauverPharm.\n\nبيانات الحجز:\n- كود الاستلام: ${bookingSuccessCode}\n- وقت الاستلام المفضل: ${resForm.pickupTime}\n- الصيدلية: ${lastCreatedRes?.pharmacyName || "صيدلية الشفاء (الطارف مركز)"}\n\nنشكركم على استخدام منصة SauverPharm.`
+                                `السلام عليكم ورحمة الله وبركاته،\n\nالسيد(ة): ${resForm.consumerName}\nتم تسجيل طلب حجزكم لدواء "${selectedMed.name}" (${resForm.quantity} علبة) عبر منصة SauverPharm وهو بانتظار تأكيد الصيدلي.\n\nبيانات الطلب:\n- كود المتابعة: ${bookingSuccessCode}\n- وقت الاستلام المقترح: ${resForm.pickupTime}\n- الصيدلية: ${lastCreatedRes?.pharmacyName || "الصيدلية المختارة"}\n\nنشكركم على استخدام منصة SauverPharm.`
                               )}`}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -1200,7 +1437,7 @@ export default function ConsumerPortal({
                       <button
                         type="button"
                         onClick={async () => {
-                          const textToCopy = `منصة SauverPharm: تم تأكيد حجز ${selectedMed.name} للمريض ${resForm.consumerName} بكود: ${bookingSuccessCode}`;
+                          const textToCopy = `منصة SauverPharm: تم تسجيل طلب حجز ${selectedMed.name} للمريض ${resForm.consumerName} بكود: ${bookingSuccessCode} (بانتظار تأكيد الصيدلي)`;
                           try {
                             if (navigator.clipboard && window.isSecureContext) {
                               await navigator.clipboard.writeText(textToCopy);

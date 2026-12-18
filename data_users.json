@@ -13,7 +13,7 @@
     "name": "ساكر يعقوب",
     "phone": "0550112244",
     "role": "admin",
-    "passwordHash": "saker2026"
+    "passwordHash": "scrypt$95d0144685b0ff5144938f1617b9572b$5beadfce0bdaae5bbc80986a94db1dda58f7b0ea55b7da6781624170a468dbe203d04bac4f8ed97385a015cbeda6cd96554f961fc3dc571b2de373a01cf78447"
   },
   {
     "id": "u3",
@@ -41,7 +41,7 @@
     "name": "محمد بن علي",
     "phone": "0770123456",
     "role": "consumer",
-    "passwordHash": "patient123"
+    "passwordHash": "scrypt$fcf4c54ecef1d39fdf4796cd988d0f8f$5aae8cbfbc603f461409a53ec46b0843f9ec3ce987298d3e0ef99ac62ecda810e2a912acd87a6e98f26c4fbfac95a0c640478e0231ed96c002568e29f7ce2dad"
   },
   {
     "id": "u6",

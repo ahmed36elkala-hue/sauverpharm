@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import jsQR from "jsqr";
 import { Medicine } from "../types";
+import { summarizeBatchAvailability } from "../services/medicineDomain";
 
 interface QrCodeScannerModalProps {
   isOpen: boolean;
@@ -173,6 +174,9 @@ export default function QrCodeScannerModal({
       gainNode.gain.setValueAtTime(0.001, context.currentTime);
       gainNode.gain.exponentialRampToValueAtTime(0.35, context.currentTime + 0.05);
       gainNode.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.2);
+      oscillator.onended = () => {
+        context.close().catch(() => {});
+      };
       oscillator.start();
       oscillator.stop(context.currentTime + 0.2);
     } catch (err) {
@@ -491,19 +495,25 @@ export default function QrCodeScannerModal({
                     
                     <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-900 text-right">
                       <span className="text-[10.5px] text-slate-400 block">{t.qty}</span>
-                      <strong className={`text-sm ${scanResult.medicine.quantity === 0 ? "text-rose-500" : "text-emerald-400"}`}>
-                        {scanResult.medicine.quantity} {t.unitsLabel}
-                      </strong>
+                      {(() => {
+                        const batch = summarizeBatchAvailability(scanResult.medicine);
+                        return (
+                          <strong className={`text-sm ${batch.usableQuantity <= 0 ? "text-rose-500" : "text-emerald-400"}`}>
+                            {batch.usableQuantity} {t.unitsLabel}
+                          </strong>
+                        );
+                      })()}
                     </div>
 
                     <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-900 text-right col-span-2">
                       <span className="text-[10.5px] text-slate-400 block">{t.exp}</span>
                       {(() => {
-                        const expTime = new Date(scanResult.medicine.expiryDate).getTime();
-                        const isNearOrExpired = !isNaN(expTime) && expTime <= Date.now() + 30 * 24 * 60 * 60 * 1000;
+                        const batch = summarizeBatchAvailability(scanResult.medicine);
+                        const dispDate = batch.nearestActiveExpiryDate || scanResult.medicine.expiryDate;
+                        const isNearOrExpired = batch.expiredQuantity > 0 || (batch.daysUntilExpiry !== null && batch.daysUntilExpiry <= 30);
                         return (
                           <strong className={`text-xs ${isNearOrExpired ? "text-rose-500 animate-pulse font-extrabold" : "text-slate-200"}`}>
-                            {scanResult.medicine.expiryDate}
+                            {dispDate}
                           </strong>
                         );
                       })()}
@@ -737,7 +747,9 @@ export default function QrCodeScannerModal({
                         <div className="space-y-1 flex-1 min-w-0">
                           <h4 className="font-extrabold text-xs text-white truncate">{m.name}</h4>
                           <p className="text-[10px] font-mono text-slate-400 truncate">S/N: {m.barcode}</p>
-                          <p className="text-[9px] text-teal-400 font-sans">{(Number(m.price) || 0).toFixed(0)} DZD • {t.stockWord}: {m.quantity}</p>
+                          <p className="text-[9px] text-teal-400 font-sans">
+                            {(Number(m.price) || 0).toFixed(0)} DZD • {t.stockWord}: {summarizeBatchAvailability(m).usableQuantity}
+                          </p>
                           
                           <button
                             type="button"

@@ -1,5 +1,18 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Medicine, Sale, Supplier, Reservation, Alert, Pharmacy, User, ReservationCreateResponse, Coupon } from "./types";
+import {
+  Medicine,
+  Sale,
+  Supplier,
+  Reservation,
+  Alert,
+  Pharmacy,
+  User,
+  ReservationCreateResponse,
+  Coupon,
+  StockMovement,
+  StockMovementType,
+  StorageCapabilities,
+} from "./types";
 import { motion, AnimatePresence, MotionConfig } from "motion/react";
 import PharmacistDashboard from "./components/PharmacistDashboard";
 import ConsumerPortal from "./components/ConsumerPortal";
@@ -10,7 +23,8 @@ import AuthPortal from "./components/AuthPortal";
 import ShareAppModal from "./components/ShareAppModal";
 import pharmacyBg from "./assets/images/pharmaceutical_bg_1780516000150.png";
 import { getApiUrl, resolveAssetUrl } from "./utils/api";
-import { Activity, ShieldAlert, Award, HeartHandshake, Eye, HelpCircle, BookOpen, Lock, Unlock, Mail, Key, EyeOff, ShieldCheck, LogOut, UserCheck, Bell, Star, Smartphone, Share2, RefreshCw } from "lucide-react";
+import { summarizeBatchAvailability } from "./services/medicineDomain";
+import { Activity, ShieldAlert, Award, HeartHandshake, Eye, HelpCircle, BookOpen, Lock, Unlock, Mail, Key, EyeOff, ShieldCheck, LogOut, UserCheck, Bell, Star, Smartphone, Share2, RefreshCw, Menu, X } from "lucide-react";
 
 const translations = {
   ar: {
@@ -187,6 +201,7 @@ export default function App() {
   const [defaultHelpTab, setDefaultHelpTab] = useState<"about" | "guide" | "contact">("about");
   const [evaluationModalOpen, setEvaluationModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
   // Centralized session fields verified by server Bearer token
@@ -329,12 +344,14 @@ export default function App() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [pharmacies, setPharmacies] = useState<Pharmacy[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [storageCapabilities, setStorageCapabilities] = useState<StorageCapabilities | null>(null);
   const [loading, setLoading] = useState(true);
   const [dataError, setDataError] = useState<string>("");
 
   // Fetch state on mount with silent background updates when data is already active to prevent UI flickering/resets
   const fetchData = async (forceSpinner = false, tokenOverride?: string | null) => {
-    const shouldShowSpinner = forceSpinner || medicines.length === 0;
+    const shouldShowSpinner = forceSpinner === true || medicines.length === 0;
     const activeToken = tokenOverride !== undefined ? tokenOverride : sessionToken;
     try {
       if (shouldShowSpinner) {
@@ -376,6 +393,8 @@ export default function App() {
       setAlerts(data.alerts || []);
       setPharmacies(data.pharmacies || []);
       setCoupons(data.coupons || []);
+      setStockMovements(data.stockMovements || []);
+      setStorageCapabilities(data.storageCapabilities || null);
     } catch (err) {
       console.warn("Error loading pharmacy database state", err);
       setDataError("تعذر تحميل أحدث بيانات المنصة من الخادم. يرجى المحاولة مرة أخرى.");
@@ -405,10 +424,14 @@ export default function App() {
 
   // System Notification State
   const [notificationStatus, setNotificationStatus] = useState<"granted" | "denied" | "default" | "unsupported" | string>(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) {
+    try {
+      if (typeof window === "undefined" || !("Notification" in window)) {
+        return "unsupported";
+      }
+      return window.Notification.permission;
+    } catch {
       return "unsupported";
     }
-    return window.Notification.permission;
   });
 
   const requestNotificationPermission = async () => {
@@ -447,7 +470,11 @@ export default function App() {
   // Sync effect to trigger system-level desktop notifications on new alerts
   useEffect(() => {
     if (loading || !alerts.length) return;
-    if (typeof window === "undefined" || !("Notification" in window) || window.Notification.permission !== "granted") return;
+    try {
+      if (typeof window === "undefined" || !("Notification" in window) || window.Notification.permission !== "granted") return;
+    } catch {
+      return;
+    }
 
     const unnotifiedAlerts = alerts.filter(a => !notifiedIdsRef.current.has(a.id));
     if (unnotifiedAlerts.length > 0) {
@@ -492,7 +519,11 @@ export default function App() {
   // Sync effect to trigger system-level desktop notifications on new reservations
   useEffect(() => {
     if (loading || !reservations.length) return;
-    if (typeof window === "undefined" || !("Notification" in window) || window.Notification.permission !== "granted") return;
+    try {
+      if (typeof window === "undefined" || !("Notification" in window) || window.Notification.permission !== "granted") return;
+    } catch {
+      return;
+    }
 
     const pendingReservations = reservations.filter(r => r.status === "pending" && !notifiedIdsRef.current.has(r.id));
     if (pendingReservations.length > 0) {
@@ -520,7 +551,7 @@ export default function App() {
   }, [reservations, loading, language]);
 
   // Modify medicine state (Add/Edit/Delete)
-  const handleModifyMedicine = async (action: "add" | "edit" | "delete", med: Partial<Medicine>) => {
+  const handleModifyMedicine = async (action: "add" | "edit" | "delete", med: Partial<Medicine>): Promise<boolean> => {
     try {
       const res = await fetch(getApiUrl("/api/medicine"), {
         method: "POST",
@@ -528,14 +559,17 @@ export default function App() {
         body: JSON.stringify({ action, medicine: med })
       });
       if (res.ok) {
-        await fetchData();
+        await fetchData(false);
+        return true;
       } else {
         const data = await res.json().catch(() => ({}));
         showAppToast("error", `❌ تعذر تحديث الدواء: ${data.error || "خطأ في الخادم"}`);
+        return false;
       }
     } catch (err) {
       console.warn("Error modifying medicine", err);
       showAppToast("error", "❌ تعذر الاتصال بالخادم لتحديث بيانات الدواء.");
+      return false;
     }
   };
 
@@ -659,6 +693,58 @@ export default function App() {
     }
   };
 
+  const handleRecordStockMovement = async (payload: {
+    medicineId: string;
+    type: StockMovementType;
+    quantity: number;
+    batchNumber?: string;
+    expiryDate?: string;
+    supplierName?: string;
+    reason?: string;
+  }): Promise<boolean> => {
+    try {
+      const res = await fetch(getApiUrl("/api/stock-movements"), {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        await fetchData();
+        showAppToast("success", "✅ تم تسجيل حركة المخزون وتحديث رصيد الدفعات بنجاح.");
+        return true;
+      }
+      showAppToast("error", `❌ ${data.error || "تعذر تسجيل حركة المخزون."}`);
+      return false;
+    } catch (err) {
+      console.warn("Error recording stock movement", err);
+      showAppToast("error", "❌ تعذر الاتصال بالخادم لتسجيل حركة المخزون.");
+      return false;
+    }
+  };
+
+  const handleTogglePharmacyDuty = async (pharmacyId: string, isOnDuty?: boolean, dutySchedule?: string): Promise<boolean> => {
+    try {
+      const res = await fetch(getApiUrl("/api/pharmacy"), {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "toggleDuty", id: pharmacyId, isOnDuty, dutySchedule }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        await fetchData();
+        showAppToast("success", "✅ تم تحديث جدول المناوبة الليلية للصيدلية.");
+        return true;
+      }
+      showAppToast("error", `❌ ${data.error || "تعذر تحديث جدول المناوبة."}`);
+      return false;
+    } catch (err) {
+      console.warn("Error toggling pharmacy duty", err);
+      showAppToast("error", "❌ تعذر الاتصال بالخادم لتحديث جدول المناوبة.");
+      return false;
+    }
+  };
+
   const renderWorkspaceContent = () => {
     if (!currentUser) {
       return (
@@ -705,12 +791,17 @@ export default function App() {
             reservations={reservations}
             alerts={alerts}
             coupons={coupons}
+            pharmacies={pharmacies}
+            stockMovements={stockMovements}
+            storageCapabilities={storageCapabilities}
             authToken={sessionToken}
-            onRefresh={fetchData}
+            onRefresh={() => fetchData(false)}
             onModifyMedicine={handleModifyMedicine}
             onRegisterSale={handleRegisterSale}
             onModifySupplier={handleModifySupplier}
             onUpdateReservation={handleUpdateReservationStatus}
+            onRecordStockMovement={handleRecordStockMovement}
+            onTogglePharmacyDuty={handleTogglePharmacyDuty}
             language={language}
           />
         </div>
@@ -879,10 +970,13 @@ export default function App() {
                 alerts={alerts}
                 pharmacies={pharmacies}
                 coupons={coupons}
+                stockMovements={stockMovements}
+                storageCapabilities={storageCapabilities}
                 authToken={sessionToken}
-                onRefresh={fetchData}
+                onRefresh={() => fetchData(false)}
                 onModifyMedicine={handleModifyMedicine}
                 onAddPharmacy={handleCreatePharmacy}
+                onTogglePharmacyDuty={handleTogglePharmacyDuty}
                 language={language}
               />
             </div>
@@ -899,7 +993,7 @@ export default function App() {
           reservations={reservations}
           onCreateReservation={handleCreateReservation}
           onUpdateReservation={handleUpdateReservationStatus}
-          onRefresh={fetchData}
+          onRefresh={() => fetchData(false)}
           language={language}
         />
       </div>
@@ -908,7 +1002,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="always">
-      <div className="min-h-screen bg-[#EDF5F1] text-slate-800 font-sans antialiased flex flex-col relative pt-1.5 overflow-hidden" dir={language === "ar" ? "rtl" : "ltr"}>
+      <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased flex flex-col relative pt-1.5 overflow-x-hidden" dir={language === "ar" ? "rtl" : "ltr"}>
       
       {/* Algerian Sovereign Digital Pilot Portal Ribbon */}
       <div className="fixed top-0 inset-x-0 h-1.5 z-50 flex shadow-sm">
@@ -967,16 +1061,17 @@ export default function App() {
 
       {/* Premium Horizontal Top Navigation Bar — Requested by User */}
       <header className="bg-white/95 backdrop-blur-md border-b border-emerald-100 shadow-xs px-4 md:px-6 py-2.5 flex flex-col md:flex-row items-center justify-between gap-4 relative z-40" dir={language === "ar" ? "rtl" : "ltr"}>
-        {/* Brand identity without interactive concentric ripples scaling */}
-        <div className="flex items-center gap-3 select-none">
+        {/* Brand identity & mobile drawer toggle */}
+        <div className="flex items-center justify-between w-full md:w-auto gap-3 select-none">
+          <div className="flex items-center gap-3">
           <div
             onClick={handleLogoClick}
             className="relative cursor-pointer w-10 h-10 shrink-0"
-            title="انقر لتفعيل نبضة الشفاء والمدد الدوائي! 👋💚"
+            title="انقر لتفعيل نبضة الشفاء والمدد الدوائي!"
           >
             {/* Animated concentric ripples expanding from behind the logo */}
             <AnimatePresence>
-              {logoRipples.map((rip, i) => (
+              {logoRipples.map((rip) => (
                 <div
                   key={rip.id}
                   style={{ border: `2.5px solid ${rip.color}` }}
@@ -984,28 +1079,37 @@ export default function App() {
                 />
               ))}
             </AnimatePresence>
-            <div className="absolute -inset-1 bg-gradient-to-tr from-emerald-400 to-teal-300 rounded-full blur-xs opacity-60"></div>
             {!logoError ? (
               <img 
                 src="/logo.png" 
                 alt="SauverPharm Logo" 
                 referrerPolicy="no-referrer"
                 onError={() => setLogoError(true)}
-                className="w-full h-full object-cover rounded-full relative bg-white p-1 shadow-xs border-2 border-emerald-500"
+                className="w-full h-full object-cover rounded-full relative bg-white p-1 shadow-xs border-2 border-emerald-600"
               />
             ) : (
-              <div className="w-full h-full bg-emerald-500 rounded-full relative flex items-center justify-center font-black text-white text-xl">💊</div>
+              <div className="w-full h-full bg-emerald-600 rounded-full relative flex items-center justify-center font-black text-white text-xl">💊</div>
             )}
           </div>
           <div className={`${language === "ar" ? "text-right" : "text-left"} space-y-0.5`}>
-            <h1 className="text-sm md:text-base font-black tracking-wider text-emerald-950 font-sans leading-none">SauverPharm</h1>
+            <h1 className="text-sm md:text-base font-black tracking-wider text-emerald-950 font-sans leading-none">SAUVERPHARM</h1>
             <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="text-[9px] text-emerald-800 font-mono bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">v2.3.0</span>
-              <span className="hidden md:inline-block text-[8px] bg-emerald-600/10 text-emerald-700 font-bold px-1.5 py-0.5 rounded-md">
+              <span className="text-[10px] text-emerald-800 font-mono bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 font-bold tabular-nums">v2.4 • Engine v2.1</span>
+              <span className="hidden md:inline-block text-[10px] bg-slate-100 text-slate-700 font-bold px-1.5 py-0.5 rounded-md">
                 {language === "ar" ? "النظام الوطني النموذجي" : language === "fr" ? "Système Pilote National" : "National Pilot System"}
               </span>
             </div>
           </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen((v) => !v)}
+            aria-label={language === "ar" ? "القائمة الجانبية والأدوات" : "Toggle menu"}
+            className="lg:hidden p-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 text-slate-700 cursor-pointer"
+          >
+            {mobileSidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
 
         {/* Dynamic Space Selectors / Logged in User Badge */}
@@ -1129,18 +1233,28 @@ export default function App() {
             </button>
           </div>
 
-          <div className="hidden lg:flex items-center gap-1.5 text-[10px] text-slate-500 font-bold bg-slate-50 px-2 rounded-lg border border-slate-200 py-1 font-sans">
-            <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping"></span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            title={language === "ar" ? "تحديث أحدث نسخة" : "Refresh"}
+            className="hidden sm:flex items-center gap-1 text-[10px] text-emerald-700 font-bold bg-emerald-50 hover:bg-emerald-100 px-2.5 rounded-lg border border-emerald-200 py-1 cursor-pointer transition-colors"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>{language === "ar" ? "تحديث" : "Actualiser"}</span>
+          </button>
+
+          <div className="hidden lg:flex items-center gap-1.5 text-[10px] text-slate-600 font-bold bg-slate-50 px-2 rounded-lg border border-slate-200 py-1 font-sans">
+            <span className="w-2 h-2 bg-emerald-500 rounded-full"></span>
             <span>{translations[language].statusConnected}</span>
           </div>
         </div>
       </header>
 
       {/* Outer row wrapping sidebar & content horizontally below top bars */}
-      <div className="flex-1 flex flex-col lg:flex-row relative z-10 w-full overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row relative z-10 w-full overflow-x-clip">
 
-        {/* Sidebar Navigation - Styled with Soft Light Green instead of Dark Blue */}
-        <aside className={`w-full lg:w-64 bg-[#E8F3EE] text-slate-800 flex flex-col shrink-0 relative z-10 shadow-xs ${language === "ar" ? "lg:border-l border-emerald-200/80" : "lg:border-r border-emerald-200/80"}`}>
+        {/* Sidebar Navigation - Collapsible on mobile, persistent on desktop */}
+        <aside className={`${mobileSidebarOpen ? "flex" : "hidden lg:flex"} w-full lg:w-64 bg-white text-slate-800 flex-col shrink-0 relative z-10 border-b lg:border-b-0 ${language === "ar" ? "lg:border-l border-slate-200" : "lg:border-r border-slate-200"}`}>
           <div className="p-6 flex flex-col items-center text-center gap-3 border-b border-emerald-200/60 bg-emerald-100/30 relative overflow-hidden">
           {/* Animated dynamic pharmaceutical & medical background behind logo */}
           <div className="absolute inset-0 pointer-events-none overflow-hidden z-0 select-none">
@@ -1177,7 +1291,7 @@ export default function App() {
 
           <div className="relative z-10 space-y-1">
             <h1 className="text-xl font-black tracking-wider text-emerald-950 font-sans">SauverPharm</h1>
-            <p className="text-[10px] text-emerald-800 font-mono uppercase tracking-widest bg-emerald-50 px-3.5 py-1 rounded-full border border-emerald-200/70">SauverPharm v2.3.0</p>
+            <p className="text-[10px] text-emerald-800 font-mono uppercase tracking-widest bg-emerald-50 px-3.5 py-1 rounded-full border border-emerald-200/70">SauverPharm v2.4.0 • Engine v2.1</p>
           </div>
 
           {/* Interactive attraction prompt */}
@@ -1197,50 +1311,47 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => changeRole("consumer")}
+              onClick={() => { changeRole("consumer"); setMobileSidebarOpen(false); }}
               className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-between cursor-pointer ${
                 role === "consumer"
                   ? "bg-emerald-600 text-white shadow-xs font-black"
-                  : "bg-white hover:bg-emerald-100/60 text-slate-700 hover:text-emerald-950 border border-emerald-100"
+                  : "bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-950 border border-slate-200"
               }`}
             >
               <div className="flex items-center gap-2">
                 <span>📞</span>
                 <span>{translations[language].patientPortal}</span>
               </div>
-              {role === "consumer" && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
             </button>
 
             <button
               type="button"
-              onClick={() => changeRole("pharmacist")}
+              onClick={() => { changeRole("pharmacist"); setMobileSidebarOpen(false); }}
               className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-between cursor-pointer ${
                 role === "pharmacist"
                   ? "bg-emerald-600 text-white shadow-xs font-black"
-                  : "bg-white hover:bg-emerald-100/60 text-slate-700 hover:text-emerald-950 border border-emerald-100"
+                  : "bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-950 border border-slate-200"
               }`}
             >
               <div className="flex items-center gap-2">
                 <span>👨‍⚕️</span>
                 <span>{translations[language].pharmacistSpace}</span>
               </div>
-              {role === "pharmacist" && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
             </button>
 
             <button
               type="button"
-              onClick={() => changeRole("admin")}
+              onClick={() => { changeRole("admin"); setMobileSidebarOpen(false); }}
               className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-between cursor-pointer ${
                 role === "admin"
                   ? "bg-emerald-600 text-white shadow-xs font-black"
-                  : "bg-white hover:bg-emerald-100/60 text-slate-700 hover:text-emerald-950 border border-emerald-100"
+                  : "bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-950 border border-slate-200"
               }`}
             >
               <div className="flex items-center gap-2">
                 <span>👑</span>
                 <span>{translations[language].systemAdmin}</span>
               </div>
-              {role === "admin" && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
             </button>
           </div>
 
@@ -1401,14 +1512,14 @@ export default function App() {
               <span>{language === "ar" ? "تحديث" : language === "fr" ? "Actualiser" : "Sync"}</span>
             </button>
             <span className="px-2.5 py-1 bg-amber-50 text-amber-700 border border-amber-200 rounded text-[11px] font-bold">
-              {medicines.filter(m => m.quantity <= 5).length} {translations[language].needSupply}
+              {medicines.filter(m => summarizeBatchAvailability(m).usableQuantity <= 5).length} {translations[language].needSupply}
             </span>
             <span className="px-2.5 py-1 bg-red-50 text-red-700 border border-red-200 rounded text-[11px] font-bold">
               {alerts.length} {translations[language].riskAlerts}
             </span>
             <div className="w-[1px] h-6 bg-slate-200 mx-1 hidden sm:block"></div>
-            <div className="flex items-center gap-1.5 text-xs text-slate-500 font-bold">
-              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-ping"></span>
+            <div className="flex items-center gap-1.5 text-xs text-slate-600 font-bold">
+              <span className="w-2 h-2 bg-emerald-500 rounded-full"></span>
               <span>{translations[language].statusConnected}</span>
             </div>
           </div>

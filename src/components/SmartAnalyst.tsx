@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Sparkles, Send, Brain, AlertTriangle, Lightbulb, TrendingUp, RefreshCw } from "lucide-react";
 import { Medicine, Sale, Supplier, Reservation, Alert } from "../types";
+import { summarizeBatchAvailability } from "../services/medicineDomain";
 import { getApiUrl } from "../utils/api";
 
 interface SmartAnalystProps {
@@ -167,16 +168,14 @@ export default function SmartAnalyst({
 
   const nowTs = Date.now();
   const nearExpiryCount = medicines.filter((m) => {
-    const expTs = new Date(m.expiryDate).getTime();
-    if (isNaN(expTs)) return false;
-    const days = Math.ceil((expTs - nowTs) / (1000 * 60 * 60 * 24));
-    return days > 0 && days <= 90 && (Number(m.quantity) || 0) > 0;
+    const summary = summarizeBatchAvailability(m, nowTs);
+    if (summary.usableQuantity <= 0) return false;
+    return summary.nearExpiryQuantity > 0 || (summary.daysUntilExpiry !== null && summary.daysUntilExpiry > 0 && summary.daysUntilExpiry <= 90);
   }).length;
 
   const healthyMedsCount = medicines.filter((m) => {
-    const expTs = new Date(m.expiryDate).getTime();
-    const notExpired = isNaN(expTs) || expTs > nowTs;
-    return notExpired && (Number(m.quantity) || 0) > 0;
+    const summary = summarizeBatchAvailability(m, nowTs);
+    return summary.usableQuantity > 0 && summary.expiredQuantity === 0;
   }).length;
   const stockHealthPercent = medicines.length > 0 ? Math.round((healthyMedsCount / medicines.length) * 100) : 100;
 

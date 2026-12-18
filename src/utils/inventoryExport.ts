@@ -1,4 +1,4 @@
-import { Medicine } from "../types";
+import { Medicine, RegionalIntelligenceReport, StockMovement } from "../types";
 
 export type ExportLanguage = "ar" | "fr" | "en";
 
@@ -651,3 +651,107 @@ export function exportInventoryToExcel(
     fileName,
   };
 }
+
+export function exportMovementsToCsv(
+  movements: StockMovement[],
+  lang: ExportLanguage = "ar"
+): string {
+  const dateStamp = new Date().toISOString().split("T")[0];
+  const fileName = `SauverPharm_Movements_${dateStamp}.csv`;
+  const headers =
+    lang === "fr"
+      ? ["Date", "Médicament", "Type", "Delta", "Avant", "Après", "Lot", "Péremption", "Acteur", "Motif"]
+      : lang === "en"
+        ? ["Date", "Medicine", "Type", "Delta", "Prev Qty", "New Qty", "Batch", "Expiry", "Actor", "Reason"]
+        : ["التاريخ", "الدواء", "نوع الحركة", "التغير", "الرصيد السابق", "الرصيد الجديد", "رقم الدفعة", "الصلاحية", "المنفذ", "السبب"];
+
+  const esc = (v: unknown) => `"${sanitizeFormulaPrefix(v).replace(/"/g, '""')}"`;
+  const rows = movements.map((m) =>
+    [
+      m.createdAt,
+      m.medicineName,
+      m.type,
+      m.quantityDelta,
+      m.previousQuantity,
+      m.newQuantity,
+      m.batchNumber || "",
+      m.expiryDate || "",
+      m.actorName,
+      m.reason || "",
+    ]
+      .map(esc)
+      .join(",")
+  );
+  const csvContent = "\uFEFF" + [headers.map(esc).join(","), ...rows].join("\n");
+  triggerDownload(new Blob([csvContent], { type: "text/csv;charset=utf-8;" }), fileName);
+  return fileName;
+}
+
+export function exportRegionalReportToCsv(
+  report: RegionalIntelligenceReport,
+  lang: ExportLanguage = "ar"
+): string {
+  const dateStamp = new Date().toISOString().split("T")[0];
+  const fileName = `SauverPharm_Regional_Report_${dateStamp}.csv`;
+  const headers =
+    lang === "fr"
+      ? [
+          "Commune",
+          "Pharmacies",
+          "Demandes",
+          "Recherches non confirmées",
+          "Ruptures confirmées",
+          "Taux indisponibilité (%)",
+          "Couverture moyenne (j)",
+          "Statut épistémique",
+          "Fiabilité",
+          "Synthèse",
+        ]
+      : lang === "en"
+        ? [
+            "Commune",
+            "Pharmacies",
+            "Demand Events",
+            "Unconfirmed Searches",
+            "Confirmed Shortages",
+            "Unavailability (%)",
+            "Avg Coverage (d)",
+            "Epistemic Status",
+            "Reliability",
+            "Insight",
+          ]
+        : [
+            "البلدية",
+            "الصيدليات",
+            "أحداث الطلب",
+            "بحث غير مؤكد",
+            "شح مؤكد",
+            "معدل عدم التوفر (%)",
+            "متوسط الكفاية (يوم)",
+            "التصنيف",
+            "الموثوقية",
+            "التوصية",
+          ];
+
+  const esc = (v: unknown) => `"${sanitizeFormulaPrefix(v).replace(/"/g, '""')}"`;
+  const rows = report.communeIndicators.map((c) =>
+    [
+      c.commune,
+      c.pharmacyCount,
+      c.demandEvents,
+      c.unconfirmedSearchCount,
+      c.confirmedShortageCount,
+      c.unavailabilityRate,
+      c.avgDaysOfCoverage,
+      c.epistemicStatus,
+      c.reliabilityLevel,
+      c.decisionInsight,
+    ]
+      .map(esc)
+      .join(",")
+  );
+  const csvContent = "\uFEFF" + [headers.map(esc).join(","), ...rows].join("\n");
+  triggerDownload(new Blob([csvContent], { type: "text/csv;charset=utf-8;" }), fileName);
+  return fileName;
+}
+

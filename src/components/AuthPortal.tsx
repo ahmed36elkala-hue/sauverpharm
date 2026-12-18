@@ -408,6 +408,7 @@ export default function AuthPortal({ language, initialRole = "consumer", onAuthS
             <button
               onClick={() => {
                 setActiveTab("signup");
+                if (selectedRole === "admin") setSelectedRole("consumer");
                 setError("");
                 setSuccessMsg("");
               }}

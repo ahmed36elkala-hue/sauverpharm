@@ -4,9 +4,30 @@ import {
   TrendingUp, Plus, Trash2, Calendar, MapPin, ClipboardList, 
   Settings, Flame, Activity, CheckCircle, Ticket, Heart, AlertTriangle,
   SlidersHorizontal, Eye, EyeOff, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  Mail, RefreshCw, Loader2
+  Mail, RefreshCw, Loader2, Download, Clock
 } from "lucide-react";
-import { Medicine, Sale, Supplier, Reservation, Alert, Pharmacy, CentralEmailNotification, Coupon } from "../types";
+import {
+  Medicine,
+  Sale,
+  Supplier,
+  Reservation,
+  Alert,
+  Pharmacy,
+  CentralEmailNotification,
+  Coupon,
+  StockMovement,
+  StorageCapabilities,
+  PredictiveAnalyticsSummary,
+} from "../types";
+import { buildPredictiveAnalyticsSummary } from "../utils/predictiveAnalytics";
+import {
+  generateSyntheticPharmacyDataset,
+  SYNTHETIC_DISCLAIMER_AR,
+  SyntheticScenarioType,
+} from "../utils/syntheticDataGenerator";
+import { exportRegionalReportToCsv } from "../utils/inventoryExport";
+import { summarizeBatchAvailability } from "../services/medicineDomain";
+import { APP_TEXT } from "../utils/i18n";
 import { getApiUrl } from "../utils/api";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -18,10 +39,13 @@ interface AdminDashboardProps {
   alerts: Alert[];
   pharmacies: Pharmacy[];
   coupons?: Coupon[];
+  stockMovements?: StockMovement[];
+  storageCapabilities?: StorageCapabilities | null;
   authToken?: string | null;
   onRefresh: () => void;
-  onModifyMedicine: (action: "add" | "edit" | "delete", med: Partial<Medicine>) => Promise<void>;
+  onModifyMedicine: (action: "add" | "edit" | "delete", med: Partial<Medicine>) => Promise<boolean | void>;
   onAddPharmacy: (pharm: Partial<Pharmacy>) => Promise<void>;
+  onTogglePharmacyDuty?: (pharmacyId: string, isOnDuty: boolean, dutySchedule?: string) => Promise<boolean>;
   language?: "ar" | "fr" | "en";
 }
 
@@ -109,13 +133,17 @@ export default function AdminDashboard({
   alerts,
   pharmacies,
   coupons: propCoupons,
+  stockMovements = [],
+  storageCapabilities = null,
   authToken = null,
   onRefresh,
   onModifyMedicine,
   onAddPharmacy,
+  onTogglePharmacyDuty,
   language = "ar",
 }: AdminDashboardProps) {
   const dTrans = adminTranslations[language] || adminTranslations.ar;
+  const i18n = APP_TEXT[language] || APP_TEXT.ar;
   const adminHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = { "Content-Type": "application/json" };
     if (authToken) h.Authorization = `Bearer ${authToken}`;
@@ -185,6 +213,11 @@ export default function AdminDashboard({
         ar: "إشعارات البريد المركزي وإعادة المحاولة (SMTP)",
         fr: "Notifications Email & Réessais (SMTP)",
         en: "Central Email Notifications & Retry (SMTP)"
+      },
+      regional_intelligence: {
+        ar: "الرصد الإقليمي المجهول الهوية للطلب وعدم التوفر",
+        fr: "Observatoire Anonymisé de la Demande & Pénuries",
+        en: "Anonymized Regional Demand & Shortage Observatory"
       }
     };
     return sections[id]?.[language] || sections[id]?.ar;
@@ -339,6 +372,7 @@ export default function AdminDashboard({
   });
 
   const defaultSectionsList = [
+    { id: "regional_intelligence", label: "الرصد الإقليمي المجهول الهوية للطلب وعدم التوفر", visible: true },
     { id: "email_notifications", label: "إشعارات البريد المركزي وإعادة المحاولة (SMTP)", visible: true },
     { id: "sales_chart", label: "مخطط توزيع المبيعات بالبلديات", visible: true },
     { id: "composition_chart", label: "مخطط تكوين مخزون الدواء الدائري", visible: true },
@@ -354,10 +388,14 @@ export default function AdminDashboard({
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          const hasEmailSection = parsed.some((s: any) => s?.id === "email_notifications");
-          return hasEmailSection
-            ? parsed
-            : [{ id: "email_notifications", label: "إشعارات البريد المركزي وإعادة المحاولة (SMTP)", visible: true }, ...parsed];
+          let next = [...parsed];
+          if (!next.some((s: any) => s?.id === "email_notifications")) {
+            next = [{ id: "email_notifications", label: "إشعارات البريد المركزي وإعادة المحاولة (SMTP)", visible: true }, ...next];
+          }
+          if (!next.some((s: any) => s?.id === "regional_intelligence")) {
+            next = [{ id: "regional_intelligence", label: "الرصد الإقليمي المجهول الهوية للطلب وعدم التوفر", visible: true }, ...next];
+          }
+          return next;
         }
       } catch (e) {}
     }
@@ -436,9 +474,188 @@ export default function AdminDashboard({
     }
   }, [authToken]);
 
+  const [predictiveSummary, setPredictiveSummary] = useState<PredictiveAnalyticsSummary | null>(null);
+  const [adminLeadTimeDays, setAdminLeadTimeDays] = useState<number>(3);
+  const [adminDataMode, setAdminDataMode] = useState<"real_only" | "sandbox_simulation">("real_only");
+  const [adminScenario, setAdminScenario] = useState<SyntheticScenarioType>("balanced");
+  const [periodFilter, setPeriodFilter] = useState<"all" | "7" | "30" | "90">("all");
+  const [communeFilter, setCommuneFilter] = useState<string>("all");
+  const [togglingDutyId, setTogglingDutyId] = useState<string | null>(null);
+  const [regionalExportNote, setRegionalExportNote] = useState<string>("");
+  const [consentedPharmacyIds, setConsentedPharmacyIds] = useState<string[]>(() =>
+    pharmacies.map((p) => p.id)
+  );
+  const [savingAnalyticsConfig, setSavingAnalyticsConfig] = useState<boolean>(false);
+
+  const availableCommunes = Array.from(
+    new Set(localPharmacies.map((p) => (p.district || "الطارف").trim()).filter(Boolean))
+  );
+
+  const fetchAnalyticsConfig = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const res = await fetch(getApiUrl("/api/analytics/config"), {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.syntheticConfig) {
+        setAdminDataMode(data.syntheticConfig.enabled ? "sandbox_simulation" : "real_only");
+        if (data.syntheticConfig.scenario) {
+          setAdminScenario(data.syntheticConfig.scenario);
+        }
+      }
+      if (Array.isArray(data?.consentedPharmacyIds)) {
+        setConsentedPharmacyIds(data.consentedPharmacyIds);
+      }
+    } catch {
+      // Keep local default state if offline
+    }
+  }, [authToken]);
+
+  const fetchPredictiveAnalytics = useCallback(
+    async (
+      overrideMode?: "real_only" | "sandbox_simulation",
+      overrideScenario?: SyntheticScenarioType
+    ) => {
+      const activeMode = overrideMode || adminDataMode;
+      const activeScen = overrideScenario || adminScenario;
+      const periodDaysNum = periodFilter === "all" ? undefined : Number(periodFilter);
+      const communeParam = communeFilter !== "all" ? `&commune=${encodeURIComponent(communeFilter)}` : "";
+      const periodParam = periodDaysNum ? `&periodDays=${periodDaysNum}` : "";
+      try {
+        const res = await fetch(
+          getApiUrl(
+            `/api/analytics/predictive?mode=${activeMode}&scenario=${activeScen}&leadTimeDays=${adminLeadTimeDays}&targetCoverageDays=15${periodParam}${communeParam}`
+          ),
+          {
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          }
+        );
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && Array.isArray(data.regionalIndicators)) {
+            setPredictiveSummary(data);
+            return;
+          }
+        }
+      } catch {
+        // Fallback below uses local deterministic calculation
+      }
+      if (activeMode === "sandbox_simulation") {
+        const synthetic = generateSyntheticPharmacyDataset({
+          scenario: activeScen,
+          daysHistory: 42,
+          seed: 202621,
+          pharmacies: localPharmacies,
+        });
+        setPredictiveSummary(
+          buildPredictiveAnalyticsSummary({
+            medicines: synthetic.medicines,
+            sales: synthetic.sales,
+            reservations: [],
+            pharmacies: localPharmacies,
+            demandSignals: synthetic.demandSignals,
+            dailySeriesByMedicine: synthetic.dailySeriesByMedicine,
+            leadTimeDays: adminLeadTimeDays,
+            targetCoverageDays: 15,
+            dataMode: "sandbox_simulation",
+            consentedPharmacyIds,
+            periodDays: periodDaysNum,
+            communeFilter,
+          })
+        );
+        return;
+      }
+      const consentedPharms = localPharmacies.filter((p) =>
+        consentedPharmacyIds.includes(p.id)
+      );
+      setPredictiveSummary(
+        buildPredictiveAnalyticsSummary({
+          medicines,
+          sales,
+          reservations,
+          pharmacies: consentedPharms.length > 0 ? consentedPharms : localPharmacies,
+          leadTimeDays: adminLeadTimeDays,
+          targetCoverageDays: 15,
+          dataMode: "real_only",
+          consentedPharmacyIds,
+          periodDays: periodDaysNum,
+          communeFilter,
+        })
+      );
+    },
+    [
+      authToken,
+      adminDataMode,
+      adminScenario,
+      adminLeadTimeDays,
+      periodFilter,
+      communeFilter,
+      medicines,
+      sales,
+      reservations,
+      localPharmacies,
+      consentedPharmacyIds,
+    ]
+  );
+
+  const persistAnalyticsConfig = useCallback(
+    async (next: {
+      enabled?: boolean;
+      scenario?: SyntheticScenarioType;
+      consentedIds?: string[];
+    }) => {
+      const nextMode =
+        next.enabled !== undefined
+          ? next.enabled
+            ? "sandbox_simulation"
+            : "real_only"
+          : adminDataMode;
+      const nextScenario = next.scenario || adminScenario;
+      const nextConsented = next.consentedIds || consentedPharmacyIds;
+
+      setAdminDataMode(nextMode);
+      setAdminScenario(nextScenario);
+      setConsentedPharmacyIds(nextConsented);
+
+      if (authToken) {
+        setSavingAnalyticsConfig(true);
+        try {
+          await fetch(getApiUrl("/api/analytics/config"), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              enabled: nextMode === "sandbox_simulation",
+              scenario: nextScenario,
+              consentedPharmacyIds: nextConsented,
+            }),
+          });
+        } catch {
+          // Local state updated even if request fails
+        } finally {
+          setSavingAnalyticsConfig(false);
+        }
+      }
+      await fetchPredictiveAnalytics(nextMode, nextScenario);
+    },
+    [authToken, adminDataMode, adminScenario, consentedPharmacyIds, fetchPredictiveAnalytics]
+  );
+
+  useEffect(() => {
+    fetchAnalyticsConfig();
+  }, [fetchAnalyticsConfig]);
+
   useEffect(() => {
     fetchEmailNotifications();
   }, [fetchEmailNotifications]);
+
+  useEffect(() => {
+    fetchPredictiveAnalytics();
+  }, [fetchPredictiveAnalytics]);
 
   const handleAdminRetryNotification = async (sourceType: string, sourceId: string) => {
     const key = `${sourceType}:${sourceId}`;
@@ -521,8 +738,10 @@ export default function AdminDashboard({
   const totalDiscountsGiven = sales.reduce((acc, s) => acc + (Number(s.discountAmount) || 0), 0);
   const totalUniqueMeds = medicines.length;
   const expiredMedsCount = medicines.filter(m => {
+    const summary = summarizeBatchAvailability(m);
+    if (summary.expiredQuantity > 0) return true;
     const expiry = new Date(m.expiryDate);
-    return !isNaN(expiry.getTime()) && expiry.getTime() <= new Date().getTime();
+    return !isNaN(expiry.getTime()) && expiry.getTime() <= Date.now();
   }).length;
 
   // Add Coupon (persisted via /api/coupons)
@@ -1082,6 +1301,466 @@ export default function AdminDashboard({
         {sectionConfig.map((sect) => {
           if (!sect.visible) return null;
 
+          if (sect.id === "regional_intelligence") {
+            const periodDaysNum = periodFilter === "all" ? undefined : Number(periodFilter);
+            const activeSummary =
+              predictiveSummary ||
+              buildPredictiveAnalyticsSummary({
+                medicines,
+                sales,
+                reservations,
+                pharmacies: localPharmacies,
+                leadTimeDays: adminLeadTimeDays,
+                targetCoverageDays: 15,
+                dataMode: adminDataMode,
+                consentedPharmacyIds,
+                periodDays: periodDaysNum,
+                communeFilter,
+              });
+            const ri = activeSummary.regionalIntelligence;
+
+            return (
+              <div key="regional_intelligence" className="bg-white border border-emerald-100/80 p-6 rounded-3xl shadow-xs space-y-5">
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-900">
+                        Regional Pharmaceutical Intelligence Engine v2.1
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+                        بيانات مجمّعة ومجهولة الهوية 100%
+                      </span>
+                      {activeSummary.containsSyntheticData ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                          بيئة محاكاة تجريبية (اصطناعية)
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-sky-50 text-sky-800 border border-sky-200">
+                          بيانات صيدليات فعلية ({ri.realConsentedPharmaciesCount}/{ri.totalPharmaciesCount} موافقة)
+                        </span>
+                      )}
+                      {savingAnalyticsConfig && (
+                        <span className="text-[10px] text-slate-400 font-bold">جاري حفظ الإعدادات...</span>
+                      )}
+                    </div>
+                    <h3 className="font-black text-base text-slate-900 mt-1.5">
+                      محرك الاستخبارات الدوائية الإقليمي — ربط توفر الصيدليات بإشارات البحث المجهولة الهوية
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      يكتشف ارتفاع الطلب، البحث غير المؤكد بتوفر فعلي، تراجع كفاية المخزون، وتكرار عدم توفر الأصناف مع التمييز الصارم بين إشارات البحث والعجز المؤكد في الصيدليات.
+                    </p>
+                  </div>
+
+                  {/* Mode Switcher, Scenario Selector, Period/Commune Filters, Lead Time & CSV Export */}
+                  <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-2 rounded-2xl border border-slate-200 text-xs">
+                    <div className="flex items-center rounded-xl bg-white border border-slate-200 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => persistAnalyticsConfig({ enabled: false })}
+                        className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                          adminDataMode === "real_only"
+                            ? "bg-emerald-600 text-white"
+                            : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        بيانات حقيقية
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => persistAnalyticsConfig({ enabled: true })}
+                        className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                          adminDataMode === "sandbox_simulation"
+                            ? "bg-amber-500 text-white"
+                            : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        محاكاة تجريبية
+                      </button>
+                    </div>
+
+                    {adminDataMode === "sandbox_simulation" && (
+                      <select
+                        value={adminScenario}
+                        onChange={(e) =>
+                          persistAnalyticsConfig({
+                            enabled: true,
+                            scenario: e.target.value as SyntheticScenarioType,
+                          })
+                        }
+                        className="bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 font-bold text-amber-900 cursor-pointer"
+                      >
+                        <option value="balanced">طلب متوازن</option>
+                        <option value="demand_surge">طفرة طلب إقليمية</option>
+                        <option value="supply_disruption">تأخر وتذبذب التوريد</option>
+                        <option value="expiry_stress">ضغط صلاحية الدفعات</option>
+                      </select>
+                    )}
+
+                    <select
+                      aria-label="تصفية الفترة الزمنية"
+                      value={periodFilter}
+                      onChange={(e) => setPeriodFilter(e.target.value as any)}
+                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 font-bold text-slate-700 cursor-pointer"
+                    >
+                      <option value="all">{i18n.periodAll}</option>
+                      <option value="7">{i18n.period7d}</option>
+                      <option value="30">{i18n.period30d}</option>
+                      <option value="90">{i18n.period90d}</option>
+                    </select>
+
+                    <select
+                      aria-label="تصفية حسب البلدية"
+                      value={communeFilter}
+                      onChange={(e) => setCommuneFilter(e.target.value)}
+                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 font-bold text-slate-700 cursor-pointer"
+                    >
+                      <option value="all">{i18n.allCommunes}</option>
+                      {availableCommunes.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+
+                    <span className="font-bold text-slate-600">مهلة التوريد:</span>
+                    <select
+                      value={adminLeadTimeDays}
+                      onChange={(e) => setAdminLeadTimeDays(Number(e.target.value))}
+                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-emerald-800 cursor-pointer"
+                    >
+                      {[2, 3, 5, 7, 10].map((d) => (
+                        <option key={d} value={d}>{d} أيام</option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fileName = exportRegionalReportToCsv(ri, language);
+                        setRegionalExportNote(`تم تصدير التقرير الجهوي (${ri.communeIndicators.length} بلدية • ${fileName}) بصيغة CSV.`);
+                        setTimeout(() => setRegionalExportNote(""), 4000);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{i18n.exportCsvBtn}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {(regionalExportNote || storageCapabilities) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-slate-700">
+                    <span>
+                      {storageCapabilities?.notesAr || "التخزين المحلي عبر ملفات JSON، مع طبقة Repository جاهزة للربط مع PostgreSQL أو Firestore."}
+                      {" • "}حركات مخزون موثقة: <strong className="font-mono tabular-nums">{stockMovements.length}</strong>
+                    </span>
+                    {regionalExportNote && (
+                      <span className="font-black text-emerald-700">{regionalExportNote}</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Mandatory Synthetic Simulation Watermark */}
+                {activeSummary.containsSyntheticData && (
+                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="text-xs space-y-1">
+                      <div className="font-black">
+                        {ri.syntheticWatermark || "نتائج محاكاة تجريبية — ليست نتائج علمية أو سوقية فعلية"}
+                      </div>
+                      <p className="text-amber-900 leading-relaxed">
+                        {activeSummary.syntheticDisclaimer || SYNTHETIC_DISCLAIMER_AR} هذا الوضع مخصص لاختبار خوارزميات التنبؤ والإنذار الإقليمي فقط، ويمكن استبداله بالبيانات الحقيقية الموافق عليها من الصيدليات عبر لوحة الموافقات أدناه.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Pharmacy Consent Governance Bar */}
+                {localPharmacies.length > 0 && (
+                  <div className="bg-slate-50/90 border border-slate-200/80 rounded-2xl p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="font-black text-slate-800">
+                        حوكمة استبدال البيانات التجريبية ببيانات الصيدليات الفعلية (بالموافقة):
+                      </div>
+                      <span className="font-mono text-[11px] text-emerald-800 font-bold">
+                        {consentedPharmacyIds.length} / {localPharmacies.length} صيدلية موافِقة
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {localPharmacies.map((p) => {
+                        const checked = consentedPharmacyIds.includes(p.id);
+                        return (
+                          <label
+                            key={p.id}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border cursor-pointer transition-colors ${
+                              checked
+                                ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                                : "bg-white border-slate-200 text-slate-500"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const nextIds = checked
+                                  ? consentedPharmacyIds.filter((id) => id !== p.id)
+                                  : [...consentedPharmacyIds, p.id];
+                                persistAnalyticsConfig({ consentedIds: nextIds });
+                              }}
+                              className="accent-emerald-600"
+                            />
+                            <span>{p.name} ({p.district || "الطارف"})</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Network Predictive KPI Strip v2.1 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-100">
+                    <span className="text-[11px] font-bold text-emerald-800">متوسط كفاية المخزون بالشبكة</span>
+                    <div className="text-2xl font-black text-emerald-950 font-mono mt-1">
+                      {ri.networkAvgDaysOfCoverage} يوم
+                    </div>
+                    <span className="text-[10px] text-emerald-700/80">
+                      مخاطر مرتفعة: {activeSummary.highRiskCount} • متوسطة: {activeSummary.mediumRiskCount}
+                    </span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-100">
+                    <span className="text-[11px] font-bold text-rose-800">مؤشر عدم التوفر وتباين البلديات</span>
+                    <div className="text-2xl font-black text-rose-700 font-mono mt-1">
+                      {ri.networkUnavailabilityRate}%
+                    </div>
+                    <span className="text-[10px] text-rose-700 font-mono">
+                      تباين بين البلديات: {ri.interCommuneVarianceScore} نقطة
+                    </span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-sky-50/70 border border-sky-200">
+                    <span className="text-[11px] font-bold text-sky-900">دقة التنبؤ الإقليمي (Out-of-Sample)</span>
+                    <div className="text-2xl font-black text-sky-950 font-mono mt-1">
+                      {activeSummary.modelSummary.avgWape !== null
+                        ? `WAPE ${activeSummary.modelSummary.avgWape}%`
+                        : "غير كافٍ"}
+                    </div>
+                    <span className="text-[10px] text-sky-800 font-mono">
+                      {activeSummary.modelSummary.avgMae !== null
+                        ? `MAE ${activeSummary.modelSummary.avgMae} • أساس ${activeSummary.modelSummary.avgBaselineWape ?? "—"}%`
+                        : `${activeSummary.modelSummary.insufficientDataCount} صنف ببيانات غير كافية`}
+                    </span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-100">
+                    <span className="text-[11px] font-bold text-indigo-800">التموين الاستباقي الموصى به</span>
+                    <div className="text-2xl font-black text-indigo-900 font-mono mt-1">
+                      +{activeSummary.totalSuggestedRestockUnits} وحدة
+                    </div>
+                    <span className="text-[10px] text-indigo-700 font-mono">
+                      {Math.round(activeSummary.estimatedRestockBudgetDzd).toLocaleString()} دج • آخر تحديث: {new Date(ri.generatedAt).toLocaleTimeString("ar-DZ", { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Repeated Unavailable Items & Cross-Check Summary */}
+                {(ri.repeatedShortageItems.length > 0 || ri.demandSurgeCommunes.length > 0 || ri.unconfirmedSearchWarningCommunes.length > 0) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="text-xs font-black text-slate-800">
+                        أصناف متكررة عدم التوفر عبر البلديات (مع التحقق المعرفي)
+                      </div>
+                      {ri.repeatedShortageItems.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">لا توجد أصناف متكررة النقص حالياً.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {ri.repeatedShortageItems.slice(0, 5).map((item) => (
+                            <div key={item.medicineName} className="flex items-center justify-between gap-2 text-[11px] bg-white px-3 py-1.5 rounded-xl border border-slate-200/70">
+                              <span className="font-bold text-slate-800 truncate">{item.medicineName}</span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono text-slate-500">
+                                  {item.communesAffected} بلدية • {item.totalRepeats} تكرار
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black ${
+                                  item.confirmedByPharmacyData
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}>
+                                  {item.confirmedByPharmacyData ? "مؤكد بالمخزون" : "إشارة بحث فقط"}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                      <div className="font-black text-slate-800">ملخص الإنذارات الإقليمية المجمعة</div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        <strong>قاعدة التحقق:</strong> لا تُحتسب عمليات البحث وحدها دليلاً على نقص الدواء؛ بل تُقارن ببيانات التوفر الفعلية والمحدّثة للصيدليات المربوطة قبل إعلان أي عجز تمويني.
+                      </p>
+                      <div className="flex flex-wrap gap-2 pt-1 text-[10.5px]">
+                        <span className="px-2.5 py-1 rounded-xl bg-indigo-50 text-indigo-800 font-bold border border-indigo-200">
+                          بلديات ارتفاع الطلب: {ri.demandSurgeCommunes.length > 0 ? ri.demandSurgeCommunes.join("، ") : "لا توجد طفرة"}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-xl bg-amber-50 text-amber-900 font-bold border border-amber-200">
+                          بحث غير مؤكد: {ri.unconfirmedSearchWarningCommunes.length > 0 ? ri.unconfirmedSearchWarningCommunes.join("، ") : "لا يوجد"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Anonymized Commune Indicators Grid */}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {activeSummary.regionalIndicators.map((reg) => (
+                    <div
+                      key={reg.commune}
+                      className={`p-4 rounded-2xl border space-y-3 transition-all ${
+                        reg.pressureLevel === "high"
+                          ? "bg-rose-50/35 border-rose-200"
+                          : reg.pressureLevel === "moderate"
+                            ? "bg-amber-50/35 border-amber-200"
+                            : "bg-slate-50/70 border-slate-200"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <h4 className="font-black text-sm text-slate-900">بلدية {reg.commune}</h4>
+                            {reg.isSyntheticDataIncluded && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-black">
+                                تجريبي
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-slate-500 font-bold block mt-0.5">
+                            {reg.pharmacyCount} صيدليات ({reg.realPharmacyCount} موافِقة) • عينة: {reg.sampleSize} حدث
+                          </span>
+                        </div>
+                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-black shrink-0 ${
+                          reg.pressureLevel === "high"
+                            ? "bg-rose-100 text-rose-800"
+                            : reg.pressureLevel === "moderate"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-emerald-100 text-emerald-800"
+                        }`}>
+                          {reg.pressureLevel === "high" ? "ضغط مرتفع" : reg.pressureLevel === "moderate" ? "ضغط متوسط" : "مستقر"}
+                        </span>
+                      </div>
+
+                      {/* Epistemic Verification Callout: search vs verified pharmacy stock */}
+                      <div className={`p-2.5 rounded-xl border text-[10.5px] leading-snug ${
+                        reg.epistemicStatus === "confirmed_supply_deficit"
+                          ? "bg-rose-50 border-rose-200 text-rose-900"
+                          : reg.epistemicStatus === "unconfirmed_search_pressure"
+                            ? "bg-amber-50 border-amber-200 text-amber-950"
+                            : "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+                      }`}>
+                        <div className="font-black mb-0.5">
+                          {reg.epistemicStatus === "confirmed_supply_deficit"
+                            ? "عجز تمويني مؤكد بالصيدليات"
+                            : reg.epistemicStatus === "unconfirmed_search_pressure"
+                              ? "ضغط بحث لم يُؤكَّد كعجز بعد"
+                              : "توازن مؤكد بين الطلب والتوفر"}
+                        </div>
+                        <p>{reg.epistemicNote}</p>
+                      </div>
+
+                      {/* Demand Index, Surge, Unconfirmed Search Ratio & Unavailability */}
+                      <div className="space-y-2 text-[11px]">
+                        <div>
+                          <div className="flex justify-between font-bold text-slate-700 mb-1">
+                            <span>مؤشر الطلب المحلي ({reg.demandSurgePct >= 0 ? `+${reg.demandSurgePct}%` : `${reg.demandSurgePct}%`}):</span>
+                            <span className="font-mono">{reg.demandIndex}/100</span>
+                          </div>
+                          <div className="w-full h-2 bg-white rounded-full overflow-hidden border border-slate-200/70">
+                            <div className="h-full bg-indigo-500 rounded-full" style={{ width: `${reg.demandIndex}%` }} />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between font-bold text-slate-700 mb-1">
+                            <span>نقص مؤكد بالمخزون:</span>
+                            <span className={`font-mono ${reg.unavailabilityRate >= 45 ? "text-rose-600" : "text-slate-800"}`}>
+                              {reg.confirmedShortageCount} مؤكد • {reg.unavailabilityRate}%
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-white rounded-full overflow-hidden border border-slate-200/70">
+                            <div
+                              className={`h-full rounded-full ${
+                                reg.unavailabilityRate >= 45 ? "bg-rose-500" : reg.unavailabilityRate >= 25 ? "bg-amber-500" : "bg-emerald-500"
+                              }`}
+                              style={{ width: `${reg.unavailabilityRate}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] text-slate-600 font-bold pt-0.5">
+                          <span>بحث دون توفر مؤكد: {reg.unconfirmedSearchCount}/{reg.searchEventsCount} ({reg.unconfirmedSearchRatio}%)</span>
+                          <span className="font-mono">
+                            حداثة الجرد: {reg.verifiedStockFreshnessHours !== null ? `${reg.verifiedStockFreshnessHours}سا` : "غير محدث"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Top Demanded & Repeated Unavailable Medicines */}
+                      <div className="bg-white/90 rounded-xl p-2.5 border border-slate-200/70 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] font-black text-slate-500">
+                          <span>أبرز الأصناف وتكرار عدم التوفر</span>
+                          <span className="font-mono">كفاية ~{reg.avgDaysOfCoverage} يوم</span>
+                        </div>
+                        {reg.topDemandedMedicines.map((tm) => (
+                          <div key={tm.name} className="flex items-center justify-between text-[10.5px] gap-2">
+                            <span className="font-bold text-slate-700 truncate">{tm.name}</span>
+                            <span className="font-mono text-slate-500 shrink-0">
+                              {tm.requests} طلب {tm.shortageCount > 0 ? `• ${tm.shortageCount} نقص` : tm.unconfirmedSearches > 0 ? `• ${tm.unconfirmedSearches} بحث غير مؤكد` : ""}
+                            </span>
+                          </div>
+                        ))}
+                        {reg.repeatedUnavailableItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100">
+                            {reg.repeatedUnavailableItems.slice(0, 3).map((rep) => (
+                              <span
+                                key={rep.name}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  rep.verifiedStatus === "confirmed_shortage"
+                                    ? "bg-rose-50 text-rose-800 border border-rose-200"
+                                    : "bg-amber-50 text-amber-800 border border-amber-200"
+                                }`}
+                              >
+                                {rep.name} ({rep.repeatCount}×)
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Reliability, Sample Size & Last Updated Metadata */}
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 border-t border-slate-200/60 pt-2">
+                        <span className={`px-2 py-0.5 rounded-full font-black ${
+                          reg.reliabilityLevel === "high"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : reg.reliabilityLevel === "medium"
+                              ? "bg-sky-100 text-sky-800"
+                              : "bg-slate-200 text-slate-700"
+                        }`}>
+                          موثوقية المؤشر: {reg.reliabilityLevel === "high" ? "عالية" : reg.reliabilityLevel === "medium" ? "متوسطة" : "محدودة"}
+                        </span>
+                        <span className="font-mono">
+                          تحديث: {new Date(reg.lastUpdatedAt).toLocaleString("ar-DZ", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 leading-relaxed">
+                        {reg.reliabilityReason} • {reg.decisionInsight}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
           if (sect.id === "sales_chart") {
             return (
               <div key="sales_chart" className="bg-white border border-emerald-100/60 p-5 rounded-3xl shadow-xs space-y-4">
@@ -1577,7 +2256,7 @@ export default function AdminDashboard({
                 {/* List of pharmacies */}
                 <div className="space-y-2.5 max-h-[220px] overflow-y-auto pr-1">
                   {localPharmacies.map((pharm) => (
-                    <div key={pharm.id} className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 flex items-center justify-between text-xs">
+                    <div key={pharm.id} className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 flex items-center justify-between gap-2 text-xs">
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="font-black text-slate-800">{pharm.name}</h4>
@@ -1586,15 +2265,43 @@ export default function AdminDashboard({
                               بلدية: {pharm.district}
                             </span>
                           )}
+                          <span className={`px-2 py-0.5 rounded-lg text-[9px] font-bold border ${
+                            pharm.isOnDuty
+                              ? "bg-emerald-100 text-emerald-900 border-emerald-200"
+                              : "bg-slate-100 text-slate-600 border-slate-200"
+                          }`}>
+                            {pharm.isOnDuty ? i18n.onDutyBadge : i18n.regularHoursBadge}
+                          </span>
                         </div>
-                        <p className="text-[10.5px] text-slate-400 mt-0.5 font-sans">{pharm.address}</p>
+                        <p className="text-[10.5px] text-slate-500 mt-0.5 font-sans">
+                          {pharm.address} {pharm.dutySchedule ? `• ${pharm.dutySchedule}` : ""}
+                        </p>
                         <p className="text-[10px] text-emerald-700 font-mono mt-1">📞 {pharm.phone || "—"} • GPS: ({(Number(pharm.lat) || 36.7686).toFixed(4)}, {(Number(pharm.lng) || 8.3134).toFixed(4)})</p>
                       </div>
                       
-                      {/* Visual badge */}
-                      <span className="text-[10px] font-bold px-2 py-1 bg-white border border-slate-200 rounded-lg text-slate-500 font-sans shrink-0">
-                        متصل بالشبكة
-                      </span>
+                      {onTogglePharmacyDuty ? (
+                        <button
+                          type="button"
+                          disabled={togglingDutyId === pharm.id}
+                          onClick={async () => {
+                            setTogglingDutyId(pharm.id);
+                            await onTogglePharmacyDuty(pharm.id, !pharm.isOnDuty);
+                            setTogglingDutyId(null);
+                          }}
+                          className={`text-[10.5px] font-bold px-2.5 py-1.5 border rounded-xl font-sans shrink-0 cursor-pointer flex items-center gap-1 transition-colors ${
+                            pharm.isOnDuty
+                              ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
+                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                          }`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>{pharm.isOnDuty ? "مناوبة نشطة" : "تفعيل المناوبة"}</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-bold px-2 py-1 bg-white border border-slate-200 rounded-lg text-slate-500 font-sans shrink-0">
+                          متصل بالشبكة
+                        </span>
+                      )}
                     </div>
                   ))}
                 </div>

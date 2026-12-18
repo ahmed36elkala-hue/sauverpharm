@@ -4,6 +4,7 @@ import {
   AlertTriangle, Heart, Search, HelpCircle, Star, Sparkles, LocateFixed
 } from "lucide-react";
 import { Pharmacy, Medicine } from "../types";
+import { summarizeBatchAvailability } from "../services/medicineDomain";
 import { APIProvider, Map, AdvancedMarker, Pin, InfoWindow, useMapsLibrary, useMap } from "@vis.gl/react-google-maps";
 
 interface MedicalMapProps {
@@ -33,7 +34,8 @@ const mapTranslations = {
     selectedPharmacy: "الصيدلية المحددة",
     selectPrompt: "الرجاء اختيار صيدلية من الخريطة لمعاينة التفاصيل وحجز الدواء.",
     phone: "الهاتف:",
-    openNow: "مفتوح الآن • مناوبة (24/24)",
+    openNow: "مناوبة نشطة",
+    regularHours: "دوام نهاري عادي",
     distance: "المسافة التقديرية:",
     availabilityStatus: "حالة توفر الدواء:",
     confirmBooking: "تأكيد حجز الدواء من هذه الصيدلية",
@@ -61,12 +63,11 @@ const mapTranslations = {
     legendGoogle: "موقع غوغل ماب",
     clickToSelect: "انقر على الصيدلية للتحديد",
     availGeneral: "متوفر بصفة عامة",
-    outOfStock: "نفد المخزون تماماً 🔴",
-    lowStock: (q: number) => `تحذير: كمية محدودة جداً (${q}) ⚠️`,
-    inStockMain: (q: number) => `متوفر بالمخزن الرئيسي (${q} وحدة) ✅`,
-    inStockBranch: "متوفر بالفرع (12 علبة) ✅",
-    emergencyReserve: "كمية استعجالية محدودة (2 وحدة) ⚠️",
-    notInBranch: "غير متوفر بالفرع ❌"
+    outOfStock: "نفد المخزون الصالح تماماً 🔴",
+    lowStock: (q: number) => `تحذير: كمية صالحة محدودة جداً (${q}) ⚠️`,
+    inStockMain: (q: number) => `متوفر صالح للاستخدام (${q} وحدة) ✅`,
+    expiredBlocked: "موقوف: منتهي الصلاحية ⛔",
+    notInBranch: "غير مسجل في مخزون هذه الصيدلية ❌"
   },
   fr: {
     gpsActive: "Google GPS Actif • Wilaya d'El Tarf (Algérie) 🇩🇿",
@@ -81,7 +82,8 @@ const mapTranslations = {
     selectedPharmacy: "Pharmacie Sélectionnée",
     selectPrompt: "Veuillez sélectionner une pharmacie sur la carte pour voir les détails.",
     phone: "Téléphone:",
-    openNow: "Ouvert maintenant • Garde (24h/24)",
+    openNow: "Pharmacie de garde active",
+    regularHours: "Horaires normaux",
     distance: "Distance estimée:",
     availabilityStatus: "Disponibilité du médicament:",
     confirmBooking: "Confirmer la réservation du médicament",
@@ -109,12 +111,11 @@ const mapTranslations = {
     legendGoogle: "Google Place localisé",
     clickToSelect: "Cliquez pour sélectionner",
     availGeneral: "Disponible en général",
-    outOfStock: "Rupture totale 🔴",
-    lowStock: (q: number) => `Quantité critique (${q}) ⚠️`,
-    inStockMain: (q: number) => `Disponible (${q} unités) ✅`,
-    inStockBranch: "Disponible en filiale (12 boîtes) ✅",
-    emergencyReserve: "Réserve d'urgence (2 unités) ⚠️",
-    notInBranch: "Non disponible dans cette filiale ❌"
+    outOfStock: "Rupture de stock valide 🔴",
+    lowStock: (q: number) => `Quantité valide critique (${q}) ⚠️`,
+    inStockMain: (q: number) => `Disponible et valide (${q} unités) ✅`,
+    expiredBlocked: "Bloqué : lot périmé ⛔",
+    notInBranch: "Non référencé dans cette pharmacie ❌"
   },
   en: {
     gpsActive: "Google GPS Active • El Tarf Province (Algeria) 🇩🇿",
@@ -129,7 +130,8 @@ const mapTranslations = {
     selectedPharmacy: "Selected Pharmacy",
     selectPrompt: "Please select a pharmacy on the map to see details and make a booking.",
     phone: "Phone Number:",
-    openNow: "Open Now • On-Duty (24/24)",
+    openNow: "On-Duty Active",
+    regularHours: "Regular Hours",
     distance: "Estimated Distance:",
     availabilityStatus: "Stock Status:",
     confirmBooking: "Confirm Booking From This Pharmacy",
@@ -157,12 +159,11 @@ const mapTranslations = {
     legendGoogle: "Google Place",
     clickToSelect: "Click a marker to select",
     availGeneral: "Generally available",
-    outOfStock: "Out of stock 🔴",
-    lowStock: (q: number) => `Critical low stock (${q}) ⚠️`,
-    inStockMain: (q: number) => `In main stock (${q} units) ✅`,
-    inStockBranch: "Available at branch (12 boxes) ✅",
-    emergencyReserve: "Emergency reserve (2 units) ⚠️",
-    notInBranch: "Unavailable at this branch ❌"
+    outOfStock: "No usable stock 🔴",
+    lowStock: (q: number) => `Critical usable stock (${q}) ⚠️`,
+    inStockMain: (q: number) => `Usable stock (${q} units) ✅`,
+    expiredBlocked: "Blocked: Expired batch ⛔",
+    notInBranch: "Not stocked at this pharmacy ❌"
   }
 };
 
@@ -326,7 +327,7 @@ export default function MedicalMap({
   // Find active medicine
   const selectedMed = medicines.find((m) => m.id === selectedMedicineId);
 
-  // Resolve medical availability cleanly across AR/FR/EN
+  // Resolve real batch-aware availability strictly from database records
   const getAvailabilityStatus = (pharmId: string) => {
     const matchGoogle = googlePlaces.find(p => p.id === pharmId);
     if (matchGoogle) {
@@ -336,18 +337,23 @@ export default function MedicalMap({
     if (!selectedMed) {
       return { status: dTrans.availGeneral, color: "text-emerald-600 bg-emerald-50", unavailable: false };
     }
-    
-    if (pharmId === "p1") {
-      if (selectedMed.quantity === 0) return { status: dTrans.outOfStock, color: "text-rose-600 bg-rose-50", unavailable: true };
-      if (selectedMed.quantity <= 5) return { status: dTrans.lowStock(selectedMed.quantity), color: "text-amber-600 bg-amber-50", unavailable: false };
-      return { status: dTrans.inStockMain(selectedMed.quantity), color: "text-emerald-600 bg-emerald-50", unavailable: false };
-    } else if (pharmId === "p2") {
-      return { status: dTrans.inStockBranch, color: "text-emerald-600 bg-emerald-50", unavailable: false };
-    } else {
-      return selectedMed.isEmergency 
-        ? { status: dTrans.emergencyReserve, color: "text-amber-600 bg-amber-50", unavailable: false } 
-        : { status: dTrans.notInBranch, color: "text-rose-600 bg-rose-50", unavailable: true };
+
+    const ownerPharmId = selectedMed.pharmacyId || "p1";
+    if (ownerPharmId !== pharmId) {
+      return { status: dTrans.notInBranch, color: "text-rose-600 bg-rose-50", unavailable: true };
     }
+
+    const summary = summarizeBatchAvailability(selectedMed);
+    if (summary.usableQuantity <= 0 && summary.expiredQuantity > 0) {
+      return { status: dTrans.expiredBlocked, color: "text-rose-700 bg-rose-50 border-rose-200", unavailable: true };
+    }
+    if (summary.usableQuantity <= 0) {
+      return { status: dTrans.outOfStock, color: "text-rose-600 bg-rose-50", unavailable: true };
+    }
+    if (summary.usableQuantity <= 5) {
+      return { status: dTrans.lowStock(summary.usableQuantity), color: "text-amber-600 bg-amber-50", unavailable: false };
+    }
+    return { status: dTrans.inStockMain(summary.usableQuantity), color: "text-emerald-600 bg-emerald-50", unavailable: false };
   };
 
   // Project real El Tarf latitude/longitude onto fallback vector map (lat 36.68..36.93, lng 7.75..8.52)
@@ -449,8 +455,8 @@ export default function MedicalMap({
 
                 <MapController center={focusCenter} activeId={activePharmacyId} />
 
-                {/* Render markers for our primary high-fidelity stock pharmacies */}
-                {pharmacies.map((p) => {
+                {/* Render markers for filtered primary stock pharmacies */}
+                {filteredLocalPharmacies.map((p) => {
                   const isActive = p.id === activePharmacyId;
                   const pLat = Number.isFinite(Number(p.lat)) ? Number(p.lat) : defaultCenter.lat;
                   const pLng = Number.isFinite(Number(p.lng)) ? Number(p.lng) : defaultCenter.lng;
@@ -695,8 +701,14 @@ export default function MedicalMap({
                   <span>{currentPharmacyDetail.phone}</span>
                 </a>
                 <div className="flex items-center gap-2 p-2">
-                  <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>{dTrans.openNow}</span>
+                  <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    {currentPharmacyDetail.isGooglePlace
+                      ? dTrans.regularHours
+                      : `${currentPharmacyDetail.isOnDuty ? dTrans.openNow : dTrans.regularHours}${
+                          currentPharmacyDetail.dutySchedule ? ` • ${currentPharmacyDetail.dutySchedule}` : ""
+                        }`}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2 p-2 font-sans text-slate-500">
                   <Navigation className="w-3.5 h-3.5 text-emerald-600" />

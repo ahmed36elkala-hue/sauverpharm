@@ -4,13 +4,40 @@ import {
   Search, TrendingUp, DollarSign, Bell, Layers, Users, Calendar, 
   TrendingDown, ShoppingCart, RefreshCw, FileText, Sparkles,
   Settings, SlidersHorizontal, Eye, EyeOff, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  QrCode, Download, Printer, Plus, Minus, FileSpreadsheet, ChevronDown
+  QrCode, Download, Printer, Plus, Minus, FileSpreadsheet, ChevronDown,
+  Clock, Truck, Activity, ArrowLeftRight, ShieldCheck
 } from "lucide-react";
-import { Medicine, Sale, Supplier, Reservation, Alert, Coupon } from "../types";
+import {
+  Medicine,
+  Sale,
+  Supplier,
+  Reservation,
+  Alert,
+  Coupon,
+  Pharmacy,
+  StockMovement,
+  StockMovementType,
+  StorageCapabilities,
+  PharmacistApprovedAlternative,
+  StockForecastItem,
+  PredictiveAnalyticsSummary,
+} from "../types";
 import SmartAnalyst from "./SmartAnalyst";
 import MonthlySalesChart from "./MonthlySalesChart";
 import { generateSaidalBox } from "../utils/proceduralImage";
-import { exportInventoryToCsv, exportInventoryToExcel } from "../utils/inventoryExport";
+import { exportInventoryToCsv, exportInventoryToExcel, exportMovementsToCsv } from "../utils/inventoryExport";
+import { computeMedicineForecasts, buildPredictiveAnalyticsSummary } from "../utils/predictiveAnalytics";
+import {
+  generateSyntheticPharmacyDataset,
+  SYNTHETIC_DISCLAIMER_AR,
+  SyntheticScenarioType,
+} from "../utils/syntheticDataGenerator";
+import {
+  matchesMedicineSearch,
+  summarizeBatchAvailability,
+  formatFreshnessLabel,
+} from "../services/medicineDomain";
+import { APP_TEXT } from "../utils/i18n";
 import { getApiUrl } from "../utils/api";
 import { motion, AnimatePresence } from "motion/react";
 import QrCodeScannerModal from "./QrCodeScannerModal";
@@ -22,12 +49,25 @@ interface PharmacistDashboardProps {
   reservations: Reservation[];
   alerts: Alert[];
   coupons?: Coupon[];
+  pharmacies?: Pharmacy[];
+  stockMovements?: StockMovement[];
+  storageCapabilities?: StorageCapabilities | null;
   authToken?: string | null;
   onRefresh: () => void;
-  onModifyMedicine: (action: "add" | "edit" | "delete", med: Partial<Medicine>) => Promise<void>;
+  onModifyMedicine: (action: "add" | "edit" | "delete", med: Partial<Medicine>) => Promise<boolean | void>;
   onRegisterSale: (medicineId: string, qty: number, discountAmount?: number, couponApplied?: string) => Promise<boolean>;
   onModifySupplier: (action: "add" | "delete", supplier: Partial<Supplier>) => Promise<void>;
   onUpdateReservation: (id: string, status: Reservation["status"]) => Promise<void>;
+  onRecordStockMovement?: (payload: {
+    medicineId: string;
+    type: StockMovementType;
+    quantity: number;
+    batchNumber?: string;
+    expiryDate?: string;
+    reason?: string;
+    supplierName?: string;
+  }) => Promise<boolean>;
+  onTogglePharmacyDuty?: (pharmacyId: string, isOnDuty: boolean, dutySchedule?: string) => Promise<boolean>;
   language?: "ar" | "fr" | "en";
 }
 
@@ -124,15 +164,21 @@ export default function PharmacistDashboard({
   reservations,
   alerts,
   coupons = [],
-  authToken: _authToken = null,
+  pharmacies = [],
+  stockMovements = [],
+  storageCapabilities = null,
+  authToken = null,
   onRefresh,
   onModifyMedicine,
   onRegisterSale,
   onModifySupplier,
   onUpdateReservation,
+  onRecordStockMovement,
+  onTogglePharmacyDuty,
   language = "ar",
 }: PharmacistDashboardProps) {
   const dTrans = dashboardTranslations[language] || dashboardTranslations.ar;
+  const i18n = APP_TEXT[language] || APP_TEXT.ar;
 
   // Dynamic dynamic tab / stats text resolution based on selected language
   const getTabLabel = (id: string) => {
@@ -141,6 +187,11 @@ export default function PharmacistDashboard({
         ar: "إدارة المخزون المالي والأرفف",
         fr: "Gestion des stocks & étagères",
         en: "Stock & Shelf Management"
+      },
+      movements: {
+        ar: "حركات المخزون والدفعات",
+        fr: "Mouvements & Lots",
+        en: "Stock Movements & Batches"
       },
       sales: {
         ar: "باصات المبيعات والفواتير",
@@ -161,6 +212,11 @@ export default function PharmacistDashboard({
         ar: "تحليل الذكاء الاصطناعي (Gemini)",
         fr: "Analyse IA (Gemini)",
         en: "AI Analysis (Gemini)"
+      },
+      forecast: {
+        ar: "التنبؤ وكفاية المخزون",
+        fr: "Prévision & Couverture",
+        en: "Stock Forecast & Reorder"
       },
       alerts: {
         ar: "صندوق تنبيهات المخاطر",
@@ -196,7 +252,112 @@ export default function PharmacistDashboard({
     };
     return stats[id]?.[language] || stats[id]?.ar;
   };
-  const [activeTab, setActiveTab] = useState<"inventory" | "sales" | "suppliers" | "reservations" | "ai" | "alerts">("inventory");
+  const [activeTab, setActiveTab] = useState<"inventory" | "movements" | "sales" | "suppliers" | "reservations" | "forecast" | "ai" | "alerts">("inventory");
+  const [leadTimeDays, setLeadTimeDays] = useState<number>(3);
+  const [targetCoverageDays, setTargetCoverageDays] = useState<number>(15);
+  const [forecastFilter, setForecastFilter] = useState<"all" | "action_needed" | "critical" | "warning">("all");
+  const [dataMode, setDataMode] = useState<"real_only" | "sandbox_simulation">("real_only");
+  const [sandboxScenario, setSandboxScenario] = useState<SyntheticScenarioType>("balanced");
+  const [remotePredictiveSummary, setRemotePredictiveSummary] = useState<PredictiveAnalyticsSummary | null>(null);
+  const [loadingForecastApi, setLoadingForecastApi] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!authToken) {
+      setRemotePredictiveSummary(null);
+      return;
+    }
+    setLoadingForecastApi(true);
+    fetch(
+      getApiUrl(
+        `/api/analytics/predictive?mode=${dataMode}&scenario=${sandboxScenario}&leadTimeDays=${leadTimeDays}&targetCoverageDays=${targetCoverageDays}`
+      ),
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.medicineForecasts)) {
+          setRemotePredictiveSummary(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRemotePredictiveSummary(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingForecastApi(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, dataMode, sandboxScenario, leadTimeDays, targetCoverageDays, medicines.length, sales.length]);
+
+  const localPredictiveSummary: PredictiveAnalyticsSummary = React.useMemo(() => {
+    if (dataMode === "sandbox_simulation") {
+      const synthetic = generateSyntheticPharmacyDataset({
+        scenario: sandboxScenario,
+        daysHistory: 42,
+        seed: 202621,
+      });
+      return buildPredictiveAnalyticsSummary({
+        medicines: synthetic.medicines,
+        sales: synthetic.sales,
+        reservations: [],
+        pharmacies: [],
+        demandSignals: synthetic.demandSignals,
+        dailySeriesByMedicine: synthetic.dailySeriesByMedicine,
+        leadTimeDays,
+        targetCoverageDays,
+        dataMode: "sandbox_simulation",
+      });
+    }
+    return buildPredictiveAnalyticsSummary({
+      medicines,
+      sales,
+      reservations,
+      pharmacies: [],
+      leadTimeDays,
+      targetCoverageDays,
+      dataMode: "real_only",
+    });
+  }, [dataMode, sandboxScenario, medicines, sales, reservations, leadTimeDays, targetCoverageDays]);
+
+  const activeForecastSummary =
+    remotePredictiveSummary && remotePredictiveSummary.dataMode === dataMode
+      ? remotePredictiveSummary
+      : localPredictiveSummary;
+
+  const medicineForecasts: StockForecastItem[] = React.useMemo(() => {
+    if (activeForecastSummary?.medicineForecasts?.length) {
+      return activeForecastSummary.medicineForecasts;
+    }
+    return computeMedicineForecasts({
+      medicines,
+      sales,
+      reservations,
+      leadTimeDays,
+      targetCoverageDays,
+    });
+  }, [activeForecastSummary, medicines, sales, reservations, leadTimeDays, targetCoverageDays]);
+
+  const forecastMap = React.useMemo(() => {
+    const map = new Map<string, StockForecastItem>();
+    if (dataMode === "real_only") {
+      medicineForecasts.forEach((f) => map.set(f.medicineId, f));
+    } else {
+      computeMedicineForecasts({
+        medicines,
+        sales,
+        reservations,
+        leadTimeDays,
+        targetCoverageDays,
+      }).forEach((f) => map.set(f.medicineId, f));
+    }
+    return map;
+  }, [medicineForecasts, dataMode, medicines, sales, reservations, leadTimeDays, targetCoverageDays]);
+
+  const forecastActionCount = medicineForecasts.filter(
+    (f) => f.riskLevel === "critical" || f.riskLevel === "warning"
+  ).length;
   
   // Dashboard Customization
   const [showCustomizePanel, setShowCustomizePanel] = useState(false);
@@ -218,13 +379,33 @@ export default function PharmacistDashboard({
   const [tabConfig, setTabConfig] = useState<Array<{ id: string; label: string; visible: boolean }>>(() => {
     const saved = localStorage.getItem("sauver_pharmacist_tabs_v1");
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) {}
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          let next = [...parsed];
+          if (!next.some((t: any) => t?.id === "movements")) {
+            const invIdx = next.findIndex((t: any) => t?.id === "inventory");
+            const movTab = { id: "movements", label: "حركات المخزون والدفعات", visible: true };
+            if (invIdx >= 0) next.splice(invIdx + 1, 0, movTab);
+            else next.unshift(movTab);
+          }
+          if (!next.some((t: any) => t?.id === "forecast")) {
+            const idx = next.findIndex((t: any) => t?.id === "ai");
+            const forecastTab = { id: "forecast", label: "التنبؤ وكفاية المخزون", visible: true };
+            if (idx >= 0) next.splice(idx, 0, forecastTab);
+            else next.push(forecastTab);
+          }
+          return next;
+        }
+      } catch (e) {}
     }
     return [
       { id: "inventory", label: "إدارة المخزون المالي والأرفف", visible: true },
+      { id: "movements", label: "حركات المخزون والدفعات", visible: true },
       { id: "sales", label: "باصات المبيعات والفواتير", visible: true },
       { id: "reservations", label: "حجوزات المرضى الاستعجالية", visible: true },
       { id: "suppliers", label: "الموردون وطلبيات الشراء", visible: true },
+      { id: "forecast", label: "التنبؤ وكفاية المخزون", visible: true },
       { id: "ai", label: "تحليل الذكاء الاصطناعي (Gemini)", visible: true },
       { id: "alerts", label: "صندوق تنبيهات المخاطر", visible: true }
     ];
@@ -283,9 +464,11 @@ export default function PharmacistDashboard({
     ];
     const defaultTabs = [
       { id: "inventory", label: "إدارة المخزون المالي والأرفف", visible: true },
+      { id: "movements", label: "حركات المخزون والدفعات", visible: true },
       { id: "sales", label: "باصات المبيعات والفواتير", visible: true },
       { id: "reservations", label: "حجوزات المرضى الاستعجالية", visible: true },
       { id: "suppliers", label: "الموردون وطلبيات الشراء", visible: true },
+      { id: "forecast", label: "التنبؤ وكفاية المخزون", visible: true },
       { id: "ai", label: "تحليل الذكاء الاصطناعي (Gemini)", visible: true },
       { id: "alerts", label: "صندوق تنبيهات المخاطر", visible: true }
     ];
@@ -300,12 +483,39 @@ export default function PharmacistDashboard({
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [expiryWarningFilter, setExpiryWarningFilter] = useState<string>("all");
+  const [expandedBatchMedIds, setExpandedBatchMedIds] = useState<Record<string, boolean>>({});
+  const [togglingDutyId, setTogglingDutyId] = useState<string | null>(null);
+
+  // Stock Movement Ledger Form & Filters
+  const [movementForm, setMovementForm] = useState<{
+    medicineId: string;
+    type: StockMovementType;
+    quantity: number;
+    batchNumber: string;
+    expiryDate: string;
+    supplierName: string;
+    reason: string;
+  }>({
+    medicineId: "",
+    type: "in",
+    quantity: 10,
+    batchNumber: "",
+    expiryDate: "",
+    supplierName: "",
+    reason: "",
+  });
+  const [movementSubmitting, setMovementSubmitting] = useState(false);
+  const [movementSearch, setMovementSearch] = useState("");
+  const [movementTypeFilter, setMovementTypeFilter] = useState<"all" | StockMovementType>("all");
 
   // Form states for adding medicine
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingMed, setEditingMed] = useState<Medicine | null>(null);
   const [newMedForm, setNewMedForm] = useState({
     name: "",
+    activeIngredient: "",
+    dosageForm: "",
+    batchNumber: "",
     price: 0,
     quantity: 0,
     expiryDate: "",
@@ -314,7 +524,14 @@ export default function PharmacistDashboard({
     category: "general" as Medicine["category"],
     isEmergency: false,
     rackLocation: "",
-    imageUrl: ""
+    imageUrl: "",
+    pharmacistApprovedAlternatives: [] as PharmacistApprovedAlternative[],
+  });
+  const [altDraft, setAltDraft] = useState({
+    alternativeName: "",
+    activeIngredient: "",
+    dosageForm: "",
+    note: "",
   });
 
   // Image Upload & Generation States
@@ -500,10 +717,21 @@ export default function PharmacistDashboard({
   const confirmApplyIsolate = async () => {
     if (!isolateMed) return;
     try {
-      await onModifyMedicine("edit", { ...isolateMed, quantity: 0 });
+      if (onRecordStockMovement) {
+        await onRecordStockMovement({
+          medicineId: isolateMed.id,
+          type: "expired_quarantine",
+          quantity: Math.max(1, isolateMed.quantity || 1),
+          batchNumber: isolateMed.batchNumber,
+          expiryDate: isolateMed.expiryDate,
+          reason: "عزل دواء منتهي الصلاحية من أرفف الصرف",
+        });
+      } else {
+        await onModifyMedicine("edit", { ...isolateMed, quantity: 0 });
+      }
       setActionNotification({ 
         type: "success", 
-        text: `تم بنجاح نقل ${isolateMed.name} إلى منطقة العزل وتصفير رصيد أرفف الصيدلية حماية للمستهلك.`
+        text: `تم بنجاح نقل ${isolateMed.name} إلى منطقة العزل وتوثيق الحركة حماية للمستهلك.`
       });
       setIsolateMed(null);
       setTimeout(() => setActionNotification(null), 7500);
@@ -516,8 +744,10 @@ export default function PharmacistDashboard({
   // Stats Calculations
   const totalSalesVal = sales.reduce((acc, s) => acc + (Number(s.totalPrice) || 0), 0);
   const totalMedicinesCount = medicines.length;
-  const lowStockCount = medicines.filter(m => (Number(m.quantity) || 0) <= 5).length;
+  const lowStockCount = medicines.filter(m => summarizeBatchAvailability(m).usableQuantity <= 5).length;
   const expiredCount = medicines.filter(m => {
+    const summary = summarizeBatchAvailability(m);
+    if (summary.expiredQuantity > 0) return true;
     const expiry = new Date(m.expiryDate);
     const today = new Date();
     return !isNaN(expiry.getTime()) && expiry.getTime() <= today.getTime();
@@ -525,17 +755,57 @@ export default function PharmacistDashboard({
 
   const handleAddOrEditMedicine = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingMed) {
-      await onModifyMedicine("edit", { ...editingMed, ...newMedForm });
-      setEditingMed(null);
-    } else {
-      await onModifyMedicine("add", newMedForm);
+    const result = editingMed
+      ? await onModifyMedicine("edit", { ...editingMed, ...newMedForm })
+      : await onModifyMedicine("add", newMedForm);
+    if (result === false) {
+      return;
     }
+    setEditingMed(null);
     setShowAddModal(false);
+    setAltDraft({ alternativeName: "", activeIngredient: "", dosageForm: "", note: "" });
     setNewMedForm({
-      name: "", price: 0, quantity: 0, expiryDate: "", barcode: "",
-      manufacturer: "Saidal", category: "general", isEmergency: false, rackLocation: "", imageUrl: ""
+      name: "", activeIngredient: "", dosageForm: "", batchNumber: "", price: 0, quantity: 0, expiryDate: "", barcode: "",
+      manufacturer: "Saidal", category: "general", isEmergency: false, rackLocation: "", imageUrl: "",
+      pharmacistApprovedAlternatives: [],
     });
+  };
+
+  const handleSubmitMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onRecordStockMovement || !movementForm.medicineId || movementForm.quantity <= 0) return;
+    setMovementSubmitting(true);
+    try {
+      const ok = await onRecordStockMovement({
+        medicineId: movementForm.medicineId,
+        type: movementForm.type,
+        quantity: Number(movementForm.quantity) || 1,
+        batchNumber: movementForm.batchNumber.trim() || undefined,
+        expiryDate: movementForm.expiryDate.trim() || undefined,
+        supplierName: movementForm.supplierName.trim() || undefined,
+        reason: movementForm.reason.trim() || undefined,
+      });
+      if (ok) {
+        setActionNotification({
+          type: "success",
+          text: "تم تسجيل حركة المخزون وتحديث الدفعات وحالة التوفر بنجاح.",
+        });
+        setMovementForm((prev) => ({
+          ...prev,
+          quantity: 10,
+          batchNumber: "",
+          reason: "",
+        }));
+      } else {
+        setActionNotification({
+          type: "error",
+          text: "تعذر تسجيل حركة المخزون. تحقق من الكمية المتاحة أو الصلاحيات.",
+        });
+      }
+      setTimeout(() => setActionNotification(null), 5000);
+    } finally {
+      setMovementSubmitting(false);
+    }
   };
 
   const handleAddSupplier = async (e: React.FormEvent) => {
@@ -548,11 +818,16 @@ export default function PharmacistDashboard({
   const addToCart = () => {
     const med = medicines.find(m => m.id === selectedMedId);
     if (!med) return;
+    const batchSummary = summarizeBatchAvailability(med);
+    if (batchSummary.usableQuantity <= 0 && batchSummary.expiredQuantity > 0) {
+      setSalesMessage({ type: "error", text: `تنبيه سلامة: الدواء "${med.name}" منتهي الصلاحية ولا يمكن إضافته لسلة البيع.` });
+      return;
+    }
     const safeQty = Math.max(1, Math.floor(Number(saleQty) || 1));
     const existingItem = invoiceCart.find(item => item.medicine.id === med.id);
     const totalRequestedQty = (existingItem?.qty || 0) + safeQty;
-    if (med.quantity < totalRequestedQty) {
-      setSalesMessage({ type: "error", text: "الكمية المطلوبة غير متوفرة بالمخزون" });
+    if (batchSummary.usableQuantity < totalRequestedQty) {
+      setSalesMessage({ type: "error", text: `الكمية الصالحة المتوفرة (${batchSummary.usableQuantity}) غير كافية للكمية المطلوبة.` });
       return;
     }
     if (existingItem) {
@@ -631,8 +906,9 @@ export default function PharmacistDashboard({
           if (item.medicine.id !== medId) return item;
           const nextQty = item.qty + delta;
           if (nextQty <= 0) return null;
-          if (nextQty > item.medicine.quantity) {
-            setSalesMessage({ type: "error", text: `الحد الأقصى المتوفر من ${item.medicine.name} هو ${item.medicine.quantity} وحدة.` });
+          const usable = summarizeBatchAvailability(item.medicine).usableQuantity;
+          if (nextQty > usable) {
+            setSalesMessage({ type: "error", text: `الحد الأقصى الصالح المتوفر من ${item.medicine.name} هو ${usable} وحدة.` });
             return item;
           }
           return { ...item, qty: nextQty };
@@ -676,23 +952,23 @@ export default function PharmacistDashboard({
     return { label: "صالح وسليم ✅", color: "bg-emerald-50 border-emerald-100 text-emerald-700" };
   };
 
-  // Filter medicines
+  // Filter medicines (trade name, active ingredient, dosage, barcode, manufacturer)
   const filteredMedicines = medicines.filter(m => {
-    const q = searchTerm.toLowerCase();
-    const matchesSearch = (m.name || "").toLowerCase().includes(q) || (m.barcode || "").includes(searchTerm);
+    const matchesSearch = matchesMedicineSearch(m, searchTerm);
     const matchesCategory = categoryFilter === "all" || m.category === categoryFilter;
     
-    const expiry = new Date(m.expiryDate);
+    const summary = summarizeBatchAvailability(m);
+    const expiry = new Date(summary.nearestActiveExpiryDate || m.expiryDate);
     const today = new Date();
     const diffDays = isNaN(expiry.getTime()) ? 9999 : Math.ceil((expiry.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
     
     let matchesWarning = true;
     if (expiryWarningFilter === "expired") {
-      matchesWarning = diffDays <= 0;
+      matchesWarning = summary.expiredQuantity > 0 || diffDays <= 0;
     } else if (expiryWarningFilter === "near") {
-      matchesWarning = diffDays > 0 && diffDays <= 90;
+      matchesWarning = summary.nearExpiryQuantity > 0 || (diffDays > 0 && diffDays <= 90);
     } else if (expiryWarningFilter === "safe") {
-      matchesWarning = diffDays > 90;
+      matchesWarning = summary.expiredQuantity === 0 && diffDays > 90;
     }
 
     return matchesSearch && matchesCategory && matchesWarning;
@@ -701,8 +977,10 @@ export default function PharmacistDashboard({
   // Calculate in-stock medicines expiring within 90 days safely
   const todayVal = new Date();
   const expiringMedicines = medicines.filter(m => {
-    if ((Number(m.quantity) || 0) <= 0) return false;
-    const expiry = new Date(m.expiryDate);
+    const summary = summarizeBatchAvailability(m);
+    if (summary.usableQuantity <= 0) return false;
+    if (summary.nearExpiryQuantity > 0) return true;
+    const expiry = new Date(summary.nearestActiveExpiryDate || m.expiryDate);
     if (isNaN(expiry.getTime())) return false;
     const diffDays = Math.ceil((expiry.getTime() - todayVal.getTime()) / (1000 * 60 * 60 * 24));
     return diffDays > 0 && diffDays <= 90;
@@ -735,41 +1013,83 @@ export default function PharmacistDashboard({
         </div>
       )}
 
-      {/* Top Banner & Stats Overview */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div>
-          <span className="text-xs font-bold text-emerald-600 tracking-wider bg-emerald-50 px-3 py-1.5 rounded-full uppercase">
-            مساحة إدارة الصيدلية
-          </span>
-          <h1 className="text-2xl font-black text-slate-800 mt-2 flex items-center gap-2">
-            فضاء الصيدلي الذكي - SauverPharm
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            مراقبة المخزون، وتحليل المبيعات الحية، والحجوزات العاجلة للأدوية الاستعجالية.
-          </p>
-        </div>
-        
-        <div className="flex gap-2">
-          <button
-            onClick={() => setShowCustomizePanel(!showCustomizePanel)}
-            className={`p-3 rounded-xl border shadow-xs flex items-center gap-1.5 text-xs font-bold cursor-pointer transition-colors ${
-              showCustomizePanel 
-                ? "bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700" 
-                : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            <Settings className="w-4 h-4 animate-spin-slow" />
-            {language === "ar" ? "تخصيص اللوحة والترتيب" : language === "fr" ? "Personnaliser" : "Customize"}
-          </button>
+      {/* Top Banner & Duty / Storage Status */}
+      <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-xs space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div>
+            <span className="text-xs font-bold text-emerald-700 tracking-wider bg-emerald-50 border border-emerald-100 px-3 py-1 rounded-full">
+              مساحة إدارة الصيدلية
+            </span>
+            <h1 className="text-2xl font-black text-slate-800 mt-2 flex items-center gap-2">
+              فضاء الصيدلي الذكي - SAUVERPHARM
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              مراقبة المخزون والدفعات (FEFO)، سجل حركات الدخول والخروج، وتحليل المبيعات والحجوزات.
+            </p>
+          </div>
           
-          <button
-            onClick={onRefresh}
-            className="p-3 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl transition-all border border-slate-100 shadow-xs flex items-center gap-1 text-xs"
-          >
-            <RefreshCw className="w-4 h-4" />
-            {language === "ar" ? "تحديث البيانات المباشرة" : language === "fr" ? "Actualiser" : "Refresh"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setShowCustomizePanel(!showCustomizePanel)}
+              className={`p-3 rounded-xl border shadow-xs flex items-center gap-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                showCustomizePanel 
+                  ? "bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700" 
+                  : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              {language === "ar" ? "تخصيص اللوحة والترتيب" : language === "fr" ? "Personnaliser" : "Customize"}
+            </button>
+            
+            <button
+              type="button"
+              onClick={() => onRefresh()}
+              className="p-3 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl transition-all border border-slate-100 shadow-xs flex items-center gap-1 text-xs cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              {language === "ar" ? "تحديث البيانات المباشرة" : language === "fr" ? "Actualiser" : "Refresh"}
+            </button>
+          </div>
         </div>
+
+        {(pharmacies.length > 0 || storageCapabilities) && (
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs">
+            {pharmacies.length > 0 && onTogglePharmacyDuty && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-600">حالة المناوبة الحالية للصيدليات:</span>
+                {pharmacies.slice(0, 4).map((pharm) => (
+                  <button
+                    key={pharm.id}
+                    type="button"
+                    disabled={togglingDutyId === pharm.id}
+                    onClick={async () => {
+                      setTogglingDutyId(pharm.id);
+                      await onTogglePharmacyDuty(pharm.id, !pharm.isOnDuty);
+                      setTogglingDutyId(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      pharm.isOnDuty
+                        ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+                        : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{pharm.name}</span>
+                    <span className="text-[10px]">
+                      {pharm.isOnDuty ? `(${i18n.onDutyBadge})` : `(${i18n.regularHoursBadge})`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {storageCapabilities && (
+              <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
+                {storageCapabilities.notesAr}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Customizer Panel */}
@@ -1022,9 +1342,11 @@ export default function PharmacistDashboard({
             let Icon = Package;
             let badge = 0;
             if (tab.id === "inventory") Icon = Package;
+            else if (tab.id === "movements") { Icon = ArrowLeftRight; badge = stockMovements.length; }
             else if (tab.id === "sales") Icon = ShoppingCart;
             else if (tab.id === "reservations") { Icon = Users; badge = reservations.filter(r => r.status === "pending").length; }
             else if (tab.id === "suppliers") Icon = Layers;
+            else if (tab.id === "forecast") { Icon = Activity; badge = forecastActionCount; }
             else if (tab.id === "ai") Icon = Sparkles;
             else if (tab.id === "alerts") { Icon = Bell; badge = alerts.length; }
 
@@ -1032,16 +1354,16 @@ export default function PharmacistDashboard({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`flex items-center gap-2 px-5 py-3.5 text-sm font-bold border-b-2 transition-all whitespace-nowrap ${
+                className={`flex items-center gap-2 px-5 py-3.5 text-sm font-bold border-b-2 transition-all whitespace-nowrap cursor-pointer ${
                   activeTab === tab.id 
-                    ? "border-emerald-600 text-emerald-600 bg-emerald-50/20" 
+                    ? "border-emerald-600 text-emerald-700 bg-emerald-50/30" 
                     : "border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-50"
                 }`}
               >
                 <Icon className="w-4 h-4" />
                 <span>{getTabLabel(tab.id)}</span>
                 {!!badge && (
-                  <span className="px-1.5 py-0.5 text-[9px] bg-rose-500 text-white rounded-full font-bold">
+                  <span className="px-1.5 py-0.5 text-[9.5px] bg-slate-200 text-slate-800 rounded-full font-bold tabular-nums">
                     {badge}
                   </span>
                 )}
@@ -1210,9 +1532,11 @@ export default function PharmacistDashboard({
                 type="button"
                 onClick={() => {
                   setEditingMed(null);
+                  setAltDraft({ alternativeName: "", activeIngredient: "", dosageForm: "", note: "" });
                   setNewMedForm({
-                    name: "", price: 0, quantity: 0, expiryDate: "", barcode: "",
-                    manufacturer: "Saidal", category: "general", isEmergency: false, rackLocation: "", imageUrl: ""
+                    name: "", activeIngredient: "", dosageForm: "", batchNumber: "", price: 0, quantity: 0, expiryDate: "", barcode: "",
+                    manufacturer: "Saidal", category: "general", isEmergency: false, rackLocation: "", imageUrl: "",
+                    pharmacistApprovedAlternatives: [],
                   });
                   setShowAddModal(true);
                 }}
@@ -1229,102 +1553,237 @@ export default function PharmacistDashboard({
             <table className="w-full text-right text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase font-bold text-[10px] tracking-wider border-b border-slate-100">
                 <tr>
-                  <th className="px-6 py-4">اسم الدواء والشركة المصنعة</th>
-                  <th className="px-6 py-4">تاريخ الصلاحية</th>
-                  <th className="px-6 py-4">الباركود</th>
-                  <th className="px-6 py-4">التصنيف الطبي</th>
-                  <th className="px-6 py-4 text-center">حالة استعجالية</th>
-                  <th className="px-6 py-4 font-mono text-center">الكمية</th>
-                  <th className="px-6 py-4 font-mono text-center">السعر للوحدة</th>
-                  <th className="px-6 py-4 text-center">الإجراءات</th>
+                  <th className="px-5 py-4">اسم الدواء والمادة الفعالة</th>
+                  <th className="px-5 py-4">الصلاحية والدفعات (FEFO)</th>
+                  <th className="px-5 py-4">الباركود</th>
+                  <th className="px-5 py-4">التصنيف الطبي</th>
+                  <th className="px-5 py-4 text-center">حالة استعجالية</th>
+                  <th className="px-5 py-4 font-mono text-center">الكمية القابلة للصرف</th>
+                  <th className="px-5 py-4 font-mono text-center">السعر للوحدة</th>
+                  <th className="px-5 py-4 text-center">الإجراءات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredMedicines.map((med) => {
-                  const expiryInfo = getExpiryLabel(med.expiryDate);
+                  const batchSummary = summarizeBatchAvailability(med);
+                  const expiryInfo = getExpiryLabel(batchSummary.nearestActiveExpiryDate || med.expiryDate);
                   const itemImageSrc = med.imageUrl || generateSaidalBox(med.name, med.manufacturer, med.category, med.barcode);
+                  const isBatchesOpen = Boolean(expandedBatchMedIds[med.id]);
+                  const batchesList = med.batches || [];
                   return (
-                    <motion.tr
-                      key={med.id}
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.25, ease: "easeOut" }}
-                      className="hover:bg-slate-50/50 transition-colors"
-                    >
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-12 h-12 bg-white rounded-xl border border-slate-100 flex items-center justify-center overflow-hidden shrink-0 shadow-xs hover:scale-105 transition-transform duration-200">
-                            <img
-                              src={itemImageSrc}
-                              alt={med.name}
-                              className="w-full h-full object-cover"
-                              referrerPolicy="no-referrer"
-                            />
+                    <React.Fragment key={med.id}>
+                      <motion.tr
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.25, ease: "easeOut" }}
+                        className="hover:bg-slate-50/50 transition-colors"
+                      >
+                        <td className="px-5 py-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-12 h-12 bg-white rounded-xl border border-slate-100 flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
+                              <img
+                                src={itemImageSrc}
+                                alt={med.name}
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </div>
+                            <div className="space-y-0.5">
+                              <div className="font-bold text-slate-800 text-sm">{med.name}</div>
+                              {med.activeIngredient && (
+                                <div className="text-[11px] text-emerald-700 font-bold">
+                                  {med.activeIngredient} {med.dosageForm ? `• ${med.dosageForm}` : ""}
+                                </div>
+                              )}
+                              <div className="text-[10px] text-slate-400">
+                                {med.manufacturer} {med.rackLocation ? `• رف: ${med.rackLocation}` : ""} • {formatFreshnessLabel(med.lastUpdatedAt, language)}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-5 py-4 space-y-1">
+                          <div className={`px-2 py-1 rounded-lg border text-[11px] inline-block ${expiryInfo.color}`}>
+                            {batchSummary.nearestActiveExpiryDate || med.expiryDate} {expiryInfo.label}
                           </div>
                           <div>
-                            <div className="font-bold text-slate-800 text-sm">{med.name}</div>
-                            <div className="text-[10px] text-slate-400">الشركة: {med.manufacturer} {med.rackLocation ? `• رف: ${med.rackLocation}` : ""}</div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBatchMedIds((prev) => ({
+                                  ...prev,
+                                  [med.id]: !prev[med.id],
+                                }))
+                              }
+                              className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
+                            >
+                              {batchesList.length > 0
+                                ? `الدفعات (${batchesList.length}) ${isBatchesOpen ? "▲" : "▼"}`
+                                : `دفعة ${med.batchNumber || "—"}`}
+                            </button>
+                            {batchSummary.expiredQuantity > 0 && (
+                              <span className="mr-2 text-[10px] font-black text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">
+                                منتهي: {batchSummary.expiredQuantity}
+                              </span>
+                            )}
                           </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className={`px-2 py-1.5 rounded-lg border text-[11px] inline-block ${expiryInfo.color}`}>
-                          {med.expiryDate} {expiryInfo.label}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 font-mono text-[11px] text-slate-500">{med.barcode}</td>
-                      <td className="px-6 py-4">
-                        <span className={`px-2 py-1 rounded-full text-[10px] font-bold ${
-                          med.category === "emergency" ? "bg-red-100 text-red-700" :
-                          med.category === "chronic" ? "bg-indigo-100 text-indigo-700" :
-                          med.category === "antibiotic" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-600"
-                        }`}>
-                          {med.category === "emergency" ? "طوارئ وإنقاذ" :
-                           med.category === "chronic" ? "مرض مزمن" :
-                           med.category === "antibiotic" ? "مضاد حيوي" : "عام"}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-center">
-                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${med.isEmergency ? "bg-rose-500 text-white animate-pulse" : "bg-slate-50 text-slate-400"}`}>
-                          {med.isEmergency ? "نعم - استعجالي" : "لا"}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-center font-mono">
-                        <div className={`font-bold ${med.quantity === 0 ? "text-rose-600" : med.quantity <= 5 ? "text-amber-600" : "text-slate-800"}`}>
-                          {med.quantity} وحدة
-                        </div>
-                        {med.quantity === 0 && <span className="text-[10px] text-rose-500 block">نافد تماماً</span>}
-                      </td>
-                      <td className="px-6 py-4 text-center font-mono font-bold text-slate-800">{(Number(med.price) || 0).toFixed(2)} دج</td>
-                      <td className="px-6 py-4">
-                        <div className="flex justify-center gap-1.5">
-                          <button
-                            onClick={() => {
-                              setEditingMed(med);
-                              setNewMedForm({
-                                name: med.name, price: med.price, quantity: med.quantity,
-                                expiryDate: med.expiryDate, barcode: med.barcode,
-                                manufacturer: med.manufacturer, category: med.category,
-                                isEmergency: med.isEmergency, rackLocation: med.rackLocation || "",
-                                imageUrl: med.imageUrl || ""
-                              });
-                              setShowAddModal(true);
-                            }}
-                            className="p-1.5 hover:bg-emerald-50 text-emerald-600 rounded-lg transition-colors border border-emerald-100"
-                            title="تعديل"
-                          >
-                            <Edit className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => deleteMed(med)}
-                            className="p-1.5 hover:bg-rose-50 text-rose-600 rounded-lg transition-colors border border-rose-100"
-                            title="حذف"
-                          >
-                            <Trash className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </motion.tr>
+                        </td>
+                        <td className="px-5 py-4 font-mono text-[11px] text-slate-500">{med.barcode}</td>
+                        <td className="px-5 py-4">
+                          <span className={`px-2 py-1 rounded-full text-[10px] font-bold ${
+                            med.category === "emergency" ? "bg-red-100 text-red-700" :
+                            med.category === "chronic" ? "bg-indigo-100 text-indigo-700" :
+                            med.category === "antibiotic" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-600"
+                          }`}>
+                            {med.category === "emergency" ? "طوارئ وإنقاذ" :
+                             med.category === "chronic" ? "مرض مزمن" :
+                             med.category === "antibiotic" ? "مضاد حيوي" : "عام"}
+                          </span>
+                        </td>
+                        <td className="px-5 py-4 text-center">
+                          <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${med.isEmergency ? "bg-rose-600 text-white" : "bg-slate-50 text-slate-500"}`}>
+                            {med.isEmergency ? "نعم - استعجالي" : "لا"}
+                          </span>
+                        </td>
+                        <td className="px-5 py-4 text-center font-mono tabular-nums">
+                          <div className={`font-bold ${batchSummary.usableQuantity === 0 ? "text-rose-600" : batchSummary.usableQuantity <= 5 ? "text-amber-600" : "text-slate-800"}`}>
+                            {batchSummary.usableQuantity} صالح
+                          </div>
+                          {batchSummary.usableQuantity !== med.quantity && (
+                            <span className="text-[10px] text-slate-500 block">الإجمالي: {med.quantity}</span>
+                          )}
+                          {(() => {
+                            const f = forecastMap.get(med.id);
+                            if (!f) return null;
+                            return (
+                              <span
+                                className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[9.5px] font-sans font-bold ${
+                                  f.riskLevel === "critical"
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                    : f.riskLevel === "warning"
+                                      ? "bg-amber-50 text-amber-800 border border-amber-200"
+                                      : f.riskLevel === "overstock"
+                                        ? "bg-sky-50 text-sky-700 border border-sky-200"
+                                        : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                }`}
+                              >
+                                كفاية: {f.daysOfCoverage >= 365 ? "+365" : f.daysOfCoverage} يوم
+                                {f.suggestedRestockQty > 0 ? ` • اطلب +${f.suggestedRestockQty}` : ""}
+                              </span>
+                            );
+                          })()}
+                        </td>
+                        <td className="px-5 py-4 text-center font-mono tabular-nums font-bold text-slate-800">{(Number(med.price) || 0).toFixed(2)} دج</td>
+                        <td className="px-5 py-4">
+                          <div className="flex justify-center gap-1.5">
+                            <button
+                              onClick={() => {
+                                setEditingMed(med);
+                                setAltDraft({ alternativeName: "", activeIngredient: "", dosageForm: "", note: "" });
+                                setNewMedForm({
+                                  name: med.name,
+                                  activeIngredient: med.activeIngredient || "",
+                                  dosageForm: med.dosageForm || "",
+                                  batchNumber: med.batchNumber || "",
+                                  price: med.price,
+                                  quantity: med.quantity,
+                                  expiryDate: med.expiryDate,
+                                  barcode: med.barcode,
+                                  manufacturer: med.manufacturer,
+                                  category: med.category,
+                                  isEmergency: med.isEmergency,
+                                  rackLocation: med.rackLocation || "",
+                                  imageUrl: med.imageUrl || "",
+                                  pharmacistApprovedAlternatives: med.pharmacistApprovedAlternatives || [],
+                                });
+                                setShowAddModal(true);
+                              }}
+                              className="p-1.5 hover:bg-emerald-50 text-emerald-600 rounded-lg transition-colors border border-emerald-100 cursor-pointer"
+                              title="تعديل"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                            {onRecordStockMovement && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMovementForm({
+                                    medicineId: med.id,
+                                    type: "in",
+                                    quantity: 10,
+                                    batchNumber: "",
+                                    expiryDate: med.expiryDate,
+                                    supplierName: "",
+                                    reason: "تزويد مخزون دفعة جديدة",
+                                  });
+                                  setActiveTab("movements");
+                                }}
+                                className="p-1.5 hover:bg-sky-50 text-sky-700 rounded-lg transition-colors border border-sky-100 cursor-pointer"
+                                title="تسجيل حركة مخزون / دفعة جديدة"
+                              >
+                                <ArrowLeftRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              onClick={() => deleteMed(med)}
+                              className="p-1.5 hover:bg-rose-50 text-rose-600 rounded-lg transition-colors border border-rose-100 cursor-pointer"
+                              title="حذف"
+                            >
+                              <Trash className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </motion.tr>
+                      {isBatchesOpen && batchesList.length > 0 && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={8} className="px-6 py-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                              <span className="text-[11px] font-black text-slate-700">
+                                تفاصيل دفعات {med.name} (تطبيق FEFO — الأقرب انتهاءً يُصرف أولاً)
+                              </span>
+                              {batchSummary.expiredQuantity > 0 && onRecordStockMovement && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onRecordStockMovement({
+                                      medicineId: med.id,
+                                      type: "expired_quarantine",
+                                      quantity: batchSummary.expiredQuantity,
+                                      reason: "عزل آلي للدفعات المنتهية الصلاحية",
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold cursor-pointer"
+                                >
+                                  عزل الكميات المنتهية ({batchSummary.expiredQuantity})
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                              {batchesList.map((b) => (
+                                <div key={b.id} className="bg-white border border-slate-200 rounded-xl p-2.5 text-[11px] flex items-center justify-between">
+                                  <div>
+                                    <div className="font-mono font-bold text-slate-800">{b.batchNumber}</div>
+                                    <div className="text-[10px] text-slate-500 font-mono">صلاحية: {b.expiryDate}</div>
+                                    {b.supplierName && <div className="text-[10px] text-slate-400">المورد: {b.supplierName}</div>}
+                                  </div>
+                                  <div className="text-left">
+                                    <div className="font-mono font-black text-slate-800 tabular-nums">{b.quantity} وحدة</div>
+                                    <span className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded ${
+                                      b.status === "active"
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : b.status === "near_expiry"
+                                          ? "bg-amber-50 text-amber-800"
+                                          : "bg-rose-50 text-rose-700"
+                                    }`}>
+                                      {b.status === "active" ? "صالح" : b.status === "near_expiry" ? "قريب الانتهاء" : b.status === "quarantined" ? "معزول" : "منتهي"}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
 
@@ -1370,11 +1829,15 @@ export default function PharmacistDashboard({
                     className="w-full p-2.5 bg-slate-50 border border-slate-100 rounded-xl text-xs flex-1"
                   >
                     <option value="">اختر الدواء من المخزن...</option>
-                    {medicines.map((m) => (
-                      <option key={m.id} value={m.id} disabled={m.quantity === 0}>
-                        {m.name} ({m.price.toFixed(2)} دج) [متوفر: {m.quantity}]
-                      </option>
-                    ))}
+                    {medicines.map((m) => {
+                      const summary = summarizeBatchAvailability(m);
+                      const isExpiredOnly = summary.usableQuantity <= 0 && summary.expiredQuantity > 0;
+                      return (
+                        <option key={m.id} value={m.id} disabled={summary.usableQuantity <= 0}>
+                          {m.name} ({(Number(m.price) || 0).toFixed(2)} دج) [{isExpiredOnly ? "منتهي الصلاحية" : `صالح: ${summary.usableQuantity}`}]
+                        </option>
+                      );
+                    })}
                   </select>
                   <button
                     type="button"
@@ -1940,6 +2403,662 @@ export default function PharmacistDashboard({
         </motion.div>
       )}
 
+      {/* TAB CONTENT: PREDICTIVE STOCK COVERAGE & REORDER ENGINE v2.1 */}
+      {activeTab === "forecast" && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: "easeOut" }}
+          className="space-y-6"
+          dir={language === "ar" ? "rtl" : "ltr"}
+        >
+          {/* Header, Sandbox Switcher & Statistical Parameters */}
+          <div className="bg-white p-6 rounded-3xl border border-emerald-100 shadow-xs space-y-5">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+                    محرك التنبؤ الإحصائي والتعلم الآلي الزمني v2.1
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 font-mono">
+                    تقسيم زمني صارم (Train/Test Split)
+                  </span>
+                  {activeForecastSummary.containsSyntheticData ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                      وضع المحاكاة التجريبية (بيانات اصطناعية)
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-sky-50 text-sky-800 border border-sky-200">
+                      بيانات الصيدلية الفعلية
+                    </span>
+                  )}
+                  {loadingForecastApi && (
+                    <span className="text-[10px] text-slate-400 font-bold">جاري التحديث...</span>
+                  )}
+                </div>
+                <h3 className="font-black text-base text-slate-900 mt-1.5">
+                  مؤشرات كفاية المخزون القابل للاستخدام، تقييم النماذج، ومخاطر النفاد الاستباقية
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  يقارن المحرك المتوسط المتحرك والتنعيم الأسي ونموذج الانحدار الخطي (ML) مع خط الأساس البسيط على بيانات اختبار مستقبلية معزولة لحساب MAE وWAPE، مع استبعاد الكميات منتهية الصلاحية وتوضيح أسباب كل تنبيه.
+                </p>
+              </div>
+
+              {/* Controls: Data Mode, Scenario, Lead Time, Target Coverage */}
+              <div className="flex flex-wrap items-center gap-2.5 bg-slate-50 p-3 rounded-2xl border border-slate-200/80 text-xs">
+                <div className="flex items-center rounded-xl bg-white border border-slate-200 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setDataMode("real_only")}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                      dataMode === "real_only"
+                        ? "bg-emerald-600 text-white"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    البيانات الحقيقية
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDataMode("sandbox_simulation")}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                      dataMode === "sandbox_simulation"
+                        ? "bg-amber-500 text-white"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    بيئة تجريبية (محاكاة)
+                  </button>
+                </div>
+
+                {dataMode === "sandbox_simulation" && (
+                  <label className="flex items-center gap-1.5 font-bold text-amber-900">
+                    <span>السيناريو:</span>
+                    <select
+                      value={sandboxScenario}
+                      onChange={(e) => setSandboxScenario(e.target.value as SyntheticScenarioType)}
+                      className="bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 font-bold text-amber-900 cursor-pointer"
+                    >
+                      <option value="balanced">طلب متوازن</option>
+                      <option value="demand_surge">طفرة طلب حادة</option>
+                      <option value="supply_disruption">تأخر وتذبذب التوريد</option>
+                      <option value="expiry_stress">ضغط انتهاء الصلاحية</option>
+                    </select>
+                  </label>
+                )}
+
+                <label className="flex items-center gap-1.5 font-bold text-slate-700">
+                  <Truck className="w-4 h-4 text-emerald-600" />
+                  <span>مهلة التوريد:</span>
+                  <select
+                    value={leadTimeDays}
+                    onChange={(e) => setLeadTimeDays(Number(e.target.value))}
+                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-emerald-800 cursor-pointer"
+                  >
+                    {[1, 2, 3, 5, 7, 10, 14].map((d) => (
+                      <option key={d} value={d}>{d} أيام</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-1.5 font-bold text-slate-700">
+                  <Clock className="w-4 h-4 text-indigo-600" />
+                  <span>التغطية:</span>
+                  <select
+                    value={targetCoverageDays}
+                    onChange={(e) => setTargetCoverageDays(Number(e.target.value))}
+                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-indigo-800 cursor-pointer"
+                  >
+                    {[7, 15, 21, 30, 45].map((d) => (
+                      <option key={d} value={d}>{d} يوم</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {/* Synthetic Disclaimer Banner (mandatory whenever synthetic records are shown) */}
+            {activeForecastSummary.containsSyntheticData && (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-3">
+                <AlertOctagon className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <div className="font-black">
+                    بيانات تجريبية اصطناعية — غير حقيقية وليست نتائج سوقية أو علمية فعلية
+                  </div>
+                  <p className="text-amber-900 leading-relaxed">
+                    {activeForecastSummary.syntheticDisclaimer || SYNTHETIC_DISCLAIMER_AR} جميع الأرصدة ومعدلات الاستهلاك وتواريخ الصلاحية الظاهرة هنا مولّدة للمحاكاة فقط ويمكن التحول للبيانات الحقيقية في أي وقت.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* KPI & Model Quality Evaluation Cards */}
+            {(() => {
+              const highRiskItems = medicineForecasts.filter((f) => f.riskTier === "high").length;
+              const mediumRiskItems = medicineForecasts.filter((f) => f.riskTier === "medium").length;
+              const lowRiskItems = medicineForecasts.filter((f) => f.riskTier === "low").length;
+              const totalExpiredUnits = medicineForecasts.reduce((acc, f) => acc + f.expiredQuantity, 0);
+              const totalUsableUnits = medicineForecasts.reduce((acc, f) => acc + f.usableQuantity, 0);
+              const totalReorderUnits = medicineForecasts.reduce((acc, f) => acc + f.suggestedRestockQty, 0);
+              const { evaluatedCount, insufficientDataCount, avgWape, avgMae, avgBaselineWape } =
+                activeForecastSummary.modelSummary;
+
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-100">
+                    <span className="text-[11px] font-bold text-emerald-700">المخزون القابل للاستخدام والكفاية</span>
+                    <div className="text-2xl font-black text-emerald-950 font-mono mt-1">
+                      {activeForecastSummary.avgDaysOfCoverage} يوم
+                    </div>
+                    <p className="text-[10px] text-emerald-800 mt-0.5 font-mono">
+                      صالح: {totalUsableUnits} وحدة {totalExpiredUnits > 0 ? `• مستبعد منتهٍ: ${totalExpiredUnits}` : ""}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-100">
+                    <span className="text-[11px] font-bold text-rose-700">تصنيف مخاطر نفاد المخزون</span>
+                    <div className="text-2xl font-black text-rose-700 font-mono mt-1">
+                      {highRiskItems} مرتفع • {mediumRiskItems} متوسط
+                    </div>
+                    <p className="text-[10px] text-rose-600 mt-0.5">
+                      مخاطر منخفضة (مستقر): {lowRiskItems} أصناف
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-sky-50/70 border border-sky-200">
+                    <span className="text-[11px] font-bold text-sky-900">جودة نماذج التنبؤ (Out-of-Sample)</span>
+                    <div className="text-2xl font-black text-sky-950 font-mono mt-1">
+                      {avgWape !== null ? `WAPE ${avgWape}%` : "قيد جمع البيانات"}
+                    </div>
+                    <p className="text-[10px] text-sky-800 mt-0.5 font-mono">
+                      {avgMae !== null ? `MAE ${avgMae} • خط الأساس ${avgBaselineWape ?? "—"}%` : "تحتاج ≥10 أيام تاريخية"} • غير كافٍ: {insufficientDataCount} / مقيّم: {evaluatedCount}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-100">
+                    <span className="text-[11px] font-bold text-indigo-800">التموين المقترح لتغطية {targetCoverageDays} يوم</span>
+                    <div className="text-2xl font-black text-indigo-900 font-mono mt-1">+{totalReorderUnits} وحدة</div>
+                    <p className="text-[10px] text-indigo-700 font-mono mt-0.5">
+                      تكلفة تقديرية: {Math.round(activeForecastSummary.estimatedRestockBudgetDzd).toLocaleString()} دج
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {[
+                { id: "all", label: `كل الأدوية (${medicineForecasts.length})` },
+                { id: "action_needed", label: `تحتاج إعادة تموين (${forecastActionCount})` },
+                { id: "critical", label: `مخاطر مرتفعة (${medicineForecasts.filter(f => f.riskTier === "high").length})` },
+                { id: "warning", label: `مخاطر متوسطة (${medicineForecasts.filter(f => f.riskTier === "medium").length})` },
+              ].map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setForecastFilter(pill.id as any)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+                    forecastFilter === pill.id
+                      ? "bg-emerald-600 text-white shadow-xs"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Forecast Analytical Table v2.1 */}
+            <div className="overflow-x-auto border border-slate-100 rounded-2xl">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-50 text-slate-500 font-bold text-[10px] uppercase border-b border-slate-100">
+                  <tr>
+                    <th className="px-4 py-3">الدواء ومصدر البيانات</th>
+                    <th className="px-4 py-3 text-center">الصالح / المنتهي</th>
+                    <th className="px-4 py-3 text-center">النموذج ودقة التنبؤ (MAE/WAPE)</th>
+                    <th className="px-4 py-3 text-center">كفاية المخزون ومستوى الخطر</th>
+                    <th className="px-4 py-3 text-center">نقطة الطلب والتموين</th>
+                    <th className="px-4 py-3">أسباب التنبيه والتوصية</th>
+                    <th className="px-4 py-3 text-center">إجراء</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {medicineForecasts
+                    .filter((f) => {
+                      if (forecastFilter === "action_needed") return f.riskTier === "high" || f.riskTier === "medium";
+                      if (forecastFilter === "critical") return f.riskTier === "high";
+                      if (forecastFilter === "warning") return f.riskTier === "medium";
+                      return true;
+                    })
+                    .map((f) => {
+                      const medObj = f.isSynthetic ? undefined : medicines.find((m) => m.id === f.medicineId);
+                      const coveragePct = Math.min(100, Math.round((f.daysOfCoverage / Math.max(1, targetCoverageDays)) * 100));
+                      const defaultSupplier =
+                        suppliers.find((s) => (s.name || "").toLowerCase().includes("saidal")) || suppliers[0];
+
+                      const riskBadgeClass =
+                        f.riskTier === "high"
+                          ? "bg-rose-100 text-rose-800 border-rose-200"
+                          : f.riskTier === "medium"
+                            ? "bg-amber-100 text-amber-800 border-amber-200"
+                            : "bg-emerald-100 text-emerald-800 border-emerald-200";
+                      const riskLabel =
+                        f.riskTier === "high" ? "خطر مرتفع" : f.riskTier === "medium" ? "خطر متوسط" : "خطر منخفض";
+
+                      return (
+                        <tr key={f.medicineId} className="hover:bg-slate-50/60 transition-colors align-top">
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-800">{f.medicineName}</span>
+                              {f.isSynthetic ? (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-black">
+                                  بيانات تجريبية
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 text-[9px] font-bold">
+                                  حقيقي
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1 text-[10px] text-slate-400">
+                              <span>{f.isEmergency ? "🚨 استعجالي" : f.category}</span>
+                              <span>•</span>
+                              <span>استهلاك: {f.dailyConsumption}/يوم (±{f.demandStdDev})</span>
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3 text-center font-mono">
+                            <div className="font-black text-slate-800">{f.usableQuantity} صالح</div>
+                            {f.expiredQuantity > 0 && (
+                              <span className="block text-[9.5px] font-bold text-rose-600 mt-0.5">
+                                {f.expiredQuantity} منتهي الصلاحية (مستبعد)
+                              </span>
+                            )}
+                            {f.nearExpiryQuantity > 0 && (
+                              <span className="block text-[9.5px] font-bold text-amber-600 mt-0.5">
+                                {f.nearExpiryQuantity} قريب الانتهاء
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 text-center">
+                            <div className="font-bold text-slate-800 text-[11px]">{f.winningModelLabel}</div>
+                            {f.forecastQuality === "insufficient_data" ? (
+                              <div className="mt-1 inline-block px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[9.5px] font-bold">
+                                بيانات غير كافية ({f.confidencePercent}% ثقة)
+                              </div>
+                            ) : (
+                              <div className="mt-1 space-y-0.5 font-mono text-[10px]">
+                                <div className="text-sky-800 font-bold">
+                                  MAE {f.modelMetrics.mae} • WAPE {f.modelMetrics.wape}%
+                                </div>
+                                <div className="text-slate-400">
+                                  الأساس: {f.modelMetrics.baselineWape}%
+                                  {f.modelMetrics.improvementVsBaselinePct !== null && f.modelMetrics.improvementVsBaselinePct > 0
+                                    ? ` (تحسن +${f.modelMetrics.improvementVsBaselinePct}%)`
+                                    : ""}
+                                </div>
+                                <div className="text-emerald-700 font-sans font-bold">
+                                  جودة: {f.forecastQuality === "high" ? "عالية" : f.forecastQuality === "medium" ? "متوسطة" : "منخفضة"} ({f.confidencePercent}%)
+                                </div>
+                              </div>
+                            )}
+                            <p className="text-[9.5px] text-slate-400 mt-1 max-w-[180px] mx-auto leading-snug">
+                              {f.qualityExplanation}
+                            </p>
+                          </td>
+
+                          <td className="px-4 py-3 text-center">
+                            <div className="mb-1">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${riskBadgeClass}`}>
+                                {riskLabel}
+                              </span>
+                            </div>
+                            <div className={`font-mono font-black ${
+                              f.riskTier === "high" ? "text-rose-600" :
+                              f.riskTier === "medium" ? "text-amber-600" : "text-emerald-700"
+                            }`}>
+                              {f.daysOfCoverage >= 365 ? "+365" : f.daysOfCoverage} يوم
+                            </div>
+                            <div className="w-24 mx-auto bg-slate-100 h-1.5 rounded-full overflow-hidden mt-1">
+                              <div
+                                className={`h-full rounded-full ${
+                                  f.riskTier === "high" ? "bg-rose-500" :
+                                  f.riskTier === "medium" ? "bg-amber-500" : "bg-emerald-500"
+                                }`}
+                                style={{ width: `${Math.max(6, coveragePct)}%` }}
+                              />
+                            </div>
+                            {f.estimatedStockoutDate && (
+                              <span className="text-[9.5px] font-mono text-slate-400 block mt-0.5">
+                                النفاد: {f.estimatedStockoutDate}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 text-center font-mono">
+                            <div className="font-bold text-slate-700">نقطة الطلب: {f.reorderPoint}</div>
+                            <div className="text-[9.5px] text-slate-400">احتياطي: {f.safetyStockUnits}</div>
+                            <div className="mt-1.5">
+                              {f.suggestedRestockQty > 0 ? (
+                                <span className="px-2.5 py-1 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200 font-black">
+                                  +{f.suggestedRestockQty} وحدة
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 font-bold">مكتفٍ (0)</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3 text-[10.5px] text-slate-600 max-w-xs space-y-1.5">
+                            <div className="font-bold text-slate-800 leading-snug">{f.recommendationText}</div>
+                            <ul className="space-y-0.5 text-[10px] text-slate-500 list-disc list-inside">
+                              {f.alertReasons.map((reason, rIdx) => (
+                                <li key={rIdx}>{reason}</li>
+                              ))}
+                            </ul>
+                          </td>
+
+                          <td className="px-4 py-3 text-center">
+                            {f.isSynthetic ? (
+                              <span className="inline-block px-2.5 py-1 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                محاكاة فقط
+                              </span>
+                            ) : medObj && (f.suggestedRestockQty > 0 || f.riskTier === "high") ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSupplierMed(medObj);
+                                  setSupplierSelectedId(defaultSupplier?.id || "");
+                                }}
+                                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap"
+                              >
+                                طلب تموين 📦
+                              </button>
+                            ) : (
+                              <span className="text-[10px] font-bold text-emerald-600">مستقر ✓</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      )}
+
+      {/* TAB CONTENT: STOCK MOVEMENTS & BATCH LEDGER */}
+      {activeTab === "movements" && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: "easeOut" }}
+          className="space-y-6"
+          dir={language === "ar" ? "rtl" : "ltr"}
+        >
+          <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
+                  <ArrowLeftRight className="w-5 h-5 text-emerald-600" />
+                  <span>{i18n.movementsTabLabel}</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  توثيق حركات الدخول (استلام دفعات جديدة)، الخروج، التسوية الجردية، وعزل المنتهي وفق نظام تتبع FEFO.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (stockMovements.length === 0) {
+                    setActionNotification({ type: "error", text: "لا توجد حركات مسجلة للتصدير حالياً." });
+                    setTimeout(() => setActionNotification(null), 4000);
+                    return;
+                  }
+                  const fileName = exportMovementsToCsv(stockMovements, language);
+                  setActionNotification({
+                    type: "success",
+                    text: `تم تصدير سجل الحركات (${stockMovements.length} حركة • ${fileName}) بصيغة CSV بنجاح.`,
+                  });
+                  setTimeout(() => setActionNotification(null), 4000);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                <span>{i18n.exportCsvBtn}</span>
+              </button>
+            </div>
+
+            {onRecordStockMovement && (
+              <form onSubmit={handleSubmitMovement} className="bg-slate-50/80 border border-slate-200/80 p-4 rounded-2xl space-y-4">
+                <div className="text-xs font-black text-slate-800">تسجيل حركة مخزون جديدة</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">الدواء</label>
+                    <select
+                      required
+                      value={movementForm.medicineId}
+                      onChange={(e) => {
+                        const chosen = medicines.find((m) => m.id === e.target.value);
+                        setMovementForm((prev) => ({
+                          ...prev,
+                          medicineId: e.target.value,
+                          expiryDate: chosen?.expiryDate || prev.expiryDate,
+                        }));
+                      }}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs"
+                    >
+                      <option value="">اختر الدواء...</option>
+                      {medicines.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} (صالح: {summarizeBatchAvailability(m).usableQuantity})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">نوع الحركة</label>
+                    <select
+                      value={movementForm.type}
+                      onChange={(e) => setMovementForm((prev) => ({ ...prev, type: e.target.value as StockMovementType }))}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold"
+                    >
+                      <option value="in">دخول / استلام دفعة جديدة (+)</option>
+                      <option value="out">خروج / صرف يدوي (FEFO -)</option>
+                      <option value="adjustment">تسوية جردية (=)</option>
+                      <option value="expired_quarantine">عزل منتهي الصلاحية</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">
+                      {movementForm.type === "adjustment" ? "الكمية الجديدة المعتمدة" : "الكمية"}
+                    </label>
+                    <input
+                      type="number"
+                      min={movementForm.type === "adjustment" ? 0 : 1}
+                      required
+                      value={movementForm.quantity}
+                      onChange={(e) => setMovementForm((prev) => ({ ...prev, quantity: parseInt(e.target.value, 10) || 0 }))}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">تاريخ الصلاحية (للدفعة الواردة)</label>
+                    <input
+                      type="date"
+                      value={movementForm.expiryDate}
+                      onChange={(e) => setMovementForm((prev) => ({ ...prev, expiryDate: e.target.value }))}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">رقم الدفعة (Batch No.)</label>
+                    <input
+                      type="text"
+                      placeholder="مثال: LOT-2026-B4"
+                      value={movementForm.batchNumber}
+                      onChange={(e) => setMovementForm((prev) => ({ ...prev, batchNumber: e.target.value }))}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">المورد (اختياري)</label>
+                    <input
+                      type="text"
+                      placeholder="اسم الموزع"
+                      value={movementForm.supplierName}
+                      onChange={(e) => setMovementForm((prev) => ({ ...prev, supplierName: e.target.value }))}
+                      className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">ملاحظة / سبب العملية</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="مثال: استلام فاتورة توريد شهرية"
+                        value={movementForm.reason}
+                        onChange={(e) => setMovementForm((prev) => ({ ...prev, reason: e.target.value }))}
+                        className="flex-1 p-2.5 bg-white border border-slate-200 rounded-xl text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={movementSubmitting}
+                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black cursor-pointer shrink-0"
+                      >
+                        {movementSubmitting ? "جاري الحفظ..." : "تسجيل الحركة"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            {/* Ledger Search & Filter */}
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="ابحث باسم الدواء، رقم الدفعة، الموظف أو السبب..."
+                  value={movementSearch}
+                  onChange={(e) => setMovementSearch(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                />
+              </div>
+              <select
+                value={movementTypeFilter}
+                onChange={(e) => setMovementTypeFilter(e.target.value as any)}
+                className="p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
+              >
+                <option value="all">جميع أنواع الحركات</option>
+                <option value="in">دخول مخزون</option>
+                <option value="out">خروج / بيع</option>
+                <option value="reservation_pickup">تسليم حجز</option>
+                <option value="adjustment">تسوية جرد</option>
+                <option value="expired_quarantine">عزل منتهي الصلاحية</option>
+              </select>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-100 rounded-2xl">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-50 text-slate-500 uppercase font-bold text-[10px] border-b border-slate-100">
+                  <tr>
+                    <th className="px-4 py-3">التاريخ والوقت</th>
+                    <th className="px-4 py-3">الدواء</th>
+                    <th className="px-4 py-3">نوع الحركة</th>
+                    <th className="px-4 py-3 text-center">التغيّر</th>
+                    <th className="px-4 py-3 text-center">الرصيد (قبل → بعد)</th>
+                    <th className="px-4 py-3">الدفعة / الصلاحية</th>
+                    <th className="px-4 py-3">المنفّذ والسبب</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {stockMovements
+                    .filter((mv) => {
+                      const matchesType = movementTypeFilter === "all" || mv.type === movementTypeFilter;
+                      const q = movementSearch.trim().toLowerCase();
+                      const matchesQ =
+                        !q ||
+                        mv.medicineName.toLowerCase().includes(q) ||
+                        (mv.batchNumber || "").toLowerCase().includes(q) ||
+                        (mv.actorName || "").toLowerCase().includes(q) ||
+                        (mv.reason || "").toLowerCase().includes(q);
+                      return matchesType && matchesQ;
+                    })
+                    .slice(0, 80)
+                    .map((mv) => (
+                      <tr key={mv.id} className="hover:bg-slate-50/50">
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-500">
+                          {new Date(mv.createdAt).toLocaleString("ar-DZ", {
+                            month: "short",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-slate-800">{mv.medicineName}</td>
+                        <td className="px-4 py-3">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            mv.type === "in"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : mv.type === "expired_quarantine"
+                                ? "bg-rose-50 text-rose-700"
+                                : mv.type === "adjustment"
+                                  ? "bg-amber-50 text-amber-800"
+                                  : "bg-sky-50 text-sky-700"
+                          }`}>
+                            {mv.type === "in"
+                              ? "دخول"
+                              : mv.type === "out"
+                                ? "خروج"
+                                : mv.type === "reservation_pickup"
+                                  ? "تسليم حجز"
+                                  : mv.type === "expired_quarantine"
+                                    ? "عزل منتهي"
+                                    : "تسوية"}
+                          </span>
+                        </td>
+                        <td className={`px-4 py-3 text-center font-mono font-black tabular-nums ${
+                          mv.quantityDelta >= 0 ? "text-emerald-700" : "text-rose-700"
+                        }`}>
+                          {mv.quantityDelta >= 0 ? `+${mv.quantityDelta}` : mv.quantityDelta}
+                        </td>
+                        <td className="px-4 py-3 text-center font-mono tabular-nums text-slate-600">
+                          {mv.previousQuantity} → <strong className="text-slate-900">{mv.newQuantity}</strong>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
+                          {mv.batchNumber || "—"} {mv.expiryDate ? `• ${mv.expiryDate}` : ""}
+                        </td>
+                        <td className="px-4 py-3 text-[11px] text-slate-600">
+                          <div className="font-bold text-slate-800">{mv.actorName || "النظام"}</div>
+                          <div className="text-[10px] text-slate-500">{mv.reason || "—"}</div>
+                        </td>
+                      </tr>
+                    ))}
+                  {stockMovements.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="text-center py-10 text-slate-400">
+                        لم يتم تسجيل أي حركات مخزون بعد.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      )}
+
       {/* TAB CONTENT: AI */}
       {activeTab === "ai" && (
         <motion.div 
@@ -1984,7 +3103,7 @@ export default function PharmacistDashboard({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 py-1" dir="rtl">
             {/* Column 1: Out of stock critical items */}
             {(() => {
-              const totalOosList = medicines.filter(m => m.quantity === 0);
+              const totalOosList = medicines.filter(m => summarizeBatchAvailability(m).usableQuantity <= 0);
               const standardSups = suppliers || [];
               
               return (
@@ -2039,8 +3158,10 @@ export default function PharmacistDashboard({
             {(() => {
               const currentDate = new Date();
               const nearExpiryList = medicines.filter(m => {
-                if ((Number(m.quantity) || 0) <= 0) return false;
-                const expDate = new Date(m.expiryDate);
+                const summary = summarizeBatchAvailability(m);
+                if (summary.usableQuantity <= 0) return false;
+                if (summary.nearExpiryQuantity > 0) return true;
+                const expDate = new Date(summary.nearestActiveExpiryDate || m.expiryDate);
                 if (isNaN(expDate.getTime())) return false;
                 const diffTime = expDate.getTime() - currentDate.getTime();
                 const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -2210,6 +3331,39 @@ export default function PharmacistDashboard({
                 </div>
 
                 <div>
+                  <label className="text-xs font-bold text-slate-500 mb-1 block">المادة الفعالة (DCI / Active Ingredient)</label>
+                  <input
+                    type="text"
+                    placeholder="مثل: Paracétamol"
+                    value={newMedForm.activeIngredient}
+                    onChange={(e) => setNewMedForm({ ...newMedForm, activeIngredient: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-100 rounded-xl text-xs focus:outline-hidden focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-500 mb-1 block">الشكل الصيدلاني والجرعة</label>
+                  <input
+                    type="text"
+                    placeholder="مثل: Comprimé 1000mg"
+                    value={newMedForm.dosageForm}
+                    onChange={(e) => setNewMedForm({ ...newMedForm, dosageForm: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-100 rounded-xl text-xs focus:outline-hidden focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-500 mb-1 block">رقم الدفعة (Batch Number)</label>
+                  <input
+                    type="text"
+                    placeholder="مثل: LOT-2026-A1"
+                    value={newMedForm.batchNumber}
+                    onChange={(e) => setNewMedForm({ ...newMedForm, batchNumber: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-100 rounded-xl text-xs font-mono focus:outline-hidden focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
                   <label className="text-xs font-bold text-slate-500 mb-1 block">رمز الباركود (Barcode)</label>
                   <input
                     type="text"
@@ -2284,7 +3438,7 @@ export default function PharmacistDashboard({
                   </select>
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 mb-1 block">رقم رف التخزين</label>
                   <input
                     type="text"
@@ -2293,6 +3447,104 @@ export default function PharmacistDashboard({
                     onChange={(e) => setNewMedForm({ ...newMedForm, rackLocation: e.target.value })}
                     className="w-full p-2.5 bg-slate-50 border border-slate-100 rounded-xl text-xs focus:outline-hidden focus:border-emerald-500"
                   />
+                </div>
+              </div>
+
+              {/* Pharmacist-Approved Alternatives Editor (No Automatic Substitution) */}
+              <div className="bg-sky-50/60 border border-sky-200 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-sky-950 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-sky-700" />
+                    <span>{i18n.approvedAltsTitle}</span>
+                  </span>
+                  <span className="text-[10px] text-sky-800 font-bold">مضبوط يدوياً من الصيدلي فقط</span>
+                </div>
+                <p className="text-[10.5px] text-sky-900 leading-relaxed">
+                  {i18n.approvedAltsDisclaimer}
+                </p>
+
+                {newMedForm.pharmacistApprovedAlternatives.length > 0 && (
+                  <div className="space-y-1.5">
+                    {newMedForm.pharmacistApprovedAlternatives.map((alt, altIdx) => (
+                      <div key={`${alt.name}-${altIdx}`} className="bg-white border border-sky-200 rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
+                        <div>
+                          <div className="font-bold text-slate-800">{alt.name}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {alt.activeIngredient} {alt.dosageForm ? `• ${alt.dosageForm}` : ""} {alt.note ? `• ${alt.note}` : ""}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNewMedForm((prev) => ({
+                              ...prev,
+                              pharmacistApprovedAlternatives: prev.pharmacistApprovedAlternatives.filter((_, i) => i !== altIdx),
+                            }))
+                          }
+                          className="text-rose-600 hover:text-rose-800 text-[10px] font-bold px-2 py-1 rounded bg-rose-50 cursor-pointer"
+                        >
+                          حذف
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <input
+                    type="text"
+                    placeholder="اسم الدواء البديل المعتمد"
+                    value={altDraft.alternativeName}
+                    onChange={(e) => setAltDraft((prev) => ({ ...prev, alternativeName: e.target.value }))}
+                    className="p-2 bg-white border border-sky-200 rounded-xl text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="المادة الفعالة للبديل (DCI)"
+                    value={altDraft.activeIngredient}
+                    onChange={(e) => setAltDraft((prev) => ({ ...prev, activeIngredient: e.target.value }))}
+                    className="p-2 bg-white border border-sky-200 rounded-xl text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="الشكل والجرعة"
+                    value={altDraft.dosageForm}
+                    onChange={(e) => setAltDraft((prev) => ({ ...prev, dosageForm: e.target.value }))}
+                    className="p-2 bg-white border border-sky-200 rounded-xl text-xs"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="ملاحظة تنظيمية"
+                      value={altDraft.note}
+                      onChange={(e) => setAltDraft((prev) => ({ ...prev, note: e.target.value }))}
+                      className="flex-1 p-2 bg-white border border-sky-200 rounded-xl text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!altDraft.alternativeName.trim()) return;
+                        setNewMedForm((prev) => ({
+                          ...prev,
+                          pharmacistApprovedAlternatives: [
+                            ...prev.pharmacistApprovedAlternatives,
+                            {
+                              name: altDraft.alternativeName.trim(),
+                              activeIngredient: altDraft.activeIngredient.trim() || prev.activeIngredient || "—",
+                              dosageForm: altDraft.dosageForm.trim() || undefined,
+                              note: altDraft.note.trim() || undefined,
+                              approvedBy: "الصيدلي المسؤول",
+                              approvedAt: new Date().toISOString(),
+                            },
+                          ],
+                        }));
+                        setAltDraft({ alternativeName: "", activeIngredient: "", dosageForm: "", note: "" });
+                      }}
+                      className="px-3 py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      + اعتماد بديل
+                    </button>
+                  </div>
                 </div>
               </div>
 

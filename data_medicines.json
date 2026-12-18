@@ -9,9 +9,34 @@
     "manufacturer": "Sanofi",
     "category": "general",
     "isEmergency": false,
-    "timesSold": 1541,
+    "timesSold": 1543,
     "rackLocation": "A-12",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405528293.webp"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405528293.webp",
+    "activeIngredient": "Paracétamol (باراسيتامول)",
+    "dosageForm": "1000 mg — علبة 8 أقراص",
+    "batchNumber": "TEST-VERIF-02",
+    "pharmacyId": "p1",
+    "pharmacistApprovedAlternatives": [
+      {
+        "name": "Paralgan 1000mg (بارالغان)",
+        "activeIngredient": "Paracétamol (باراسيتامول)",
+        "dosageForm": "1000 mg",
+        "note": "نفس المادة الفعالة والجرعة — يُصرف فقط بعد موافقة الصيدلي.",
+        "approvedBy": "د. سليم عبد القادر",
+        "approvedAt": "2026-05-01T09:00:00Z"
+      }
+    ],
+    "lastUpdatedAt": "2026-12-18T13:57:27.497Z",
+    "batches": [
+      {
+        "id": "batch_m1_01",
+        "batchNumber": "LOT-DL-2611",
+        "quantity": 119,
+        "expiryDate": "2026-11-12",
+        "receivedAt": "2026-12-18T13:57:04.912Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m2",
@@ -25,7 +50,22 @@
     "isEmergency": false,
     "timesSold": 420,
     "rackLocation": "B-03",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405529114.jpg"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405529114.jpg",
+    "activeIngredient": "Phloroglucinol / Triméthylphloroglucinol",
+    "dosageForm": "أقراص مغلفة",
+    "batchNumber": "LOT-SP-2606",
+    "pharmacyId": "p1",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m2_01",
+        "batchNumber": "LOT-SP-2606",
+        "quantity": 5,
+        "expiryDate": "2026-06-15",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m3",
@@ -39,7 +79,32 @@
     "isEmergency": false,
     "timesSold": 850,
     "rackLocation": "C-08",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405531769.png"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405531769.png",
+    "activeIngredient": "Amoxicilline / Acide clavulanique",
+    "dosageForm": "1g / 125mg — أكياس",
+    "batchNumber": "LOT-AG-2605",
+    "pharmacyId": "p1",
+    "pharmacistApprovedAlternatives": [
+      {
+        "name": "Clavoxil 500mg (مضاد حيوي)",
+        "activeIngredient": "Amoxicilline / Acide clavulanique",
+        "dosageForm": "500mg — يتطلب تعديل الجرعة بوصفة",
+        "note": "صنف مكافئ مخبرياً بإنتاج محلي (صيدال) — لا يُستبدل إلا بموافقة الصيدلي أو الطبيب.",
+        "approvedBy": "د. سليم عبد القادر",
+        "approvedAt": "2026-05-02T11:30:00Z"
+      }
+    ],
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m3_01",
+        "batchNumber": "LOT-AG-2605",
+        "quantity": 24,
+        "expiryDate": "2026-05-30",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m4",
@@ -53,7 +118,22 @@
     "isEmergency": true,
     "timesSold": 120,
     "rackLocation": "E-طوارئ",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405534017.jpg"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405534017.jpg",
+    "activeIngredient": "Nicardipine",
+    "dosageForm": "محلول للحقن الوريدي 10mg/10ml",
+    "batchNumber": "LOT-LX-2608",
+    "pharmacyId": "p1",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m4_01",
+        "batchNumber": "LOT-LX-2608",
+        "quantity": 12,
+        "expiryDate": "2026-08-20",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m5",
@@ -67,7 +147,22 @@
     "isEmergency": true,
     "timesSold": 85,
     "rackLocation": "E-طوارئ",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405534497.png"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405534497.png",
+    "activeIngredient": "Épinéphrine (Adrénaline)",
+    "dosageForm": "أمبولات 1mg/ml",
+    "batchNumber": "LOT-AD-2606",
+    "pharmacyId": "p1",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m5_01",
+        "batchNumber": "LOT-AD-2606",
+        "quantity": 3,
+        "expiryDate": "2026-06-10",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m6",
@@ -81,7 +176,22 @@
     "isEmergency": false,
     "timesSold": 300,
     "rackLocation": "C-05",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405535088.png"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405535088.png",
+    "activeIngredient": "Amoxicilline / Acide clavulanique",
+    "dosageForm": "500mg — أقراص",
+    "batchNumber": "LOT-CX-2702",
+    "pharmacyId": "p2",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m6_01",
+        "batchNumber": "LOT-CX-2702",
+        "quantity": 45,
+        "expiryDate": "2027-02-18",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "active"
+      }
+    ]
   },
   {
     "id": "m7",
@@ -95,7 +205,22 @@
     "isEmergency": true,
     "timesSold": 980,
     "rackLocation": "E-طوارئ",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405535582.jpg"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405535582.jpg",
+    "activeIngredient": "Salbutamol",
+    "dosageForm": "بخاخ استنشاق 100 µg",
+    "batchNumber": "LOT-VT-2612",
+    "pharmacyId": "p1",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m7_01",
+        "batchNumber": "LOT-VT-2612",
+        "quantity": 15,
+        "expiryDate": "2026-12-01",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m8",
@@ -109,7 +234,22 @@
     "isEmergency": true,
     "timesSold": 210,
     "rackLocation": "E-طوارئ",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405536282.webp"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405536282.webp",
+    "activeIngredient": "Glucagon",
+    "dosageForm": "1mg — طقم حقن استعجالي",
+    "batchNumber": "LOT-GK-2605",
+    "pharmacyId": "p1",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m8_01",
+        "batchNumber": "LOT-GK-2605",
+        "quantity": 8,
+        "expiryDate": "2026-05-25",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "expired"
+      }
+    ]
   },
   {
     "id": "m9",
@@ -123,7 +263,22 @@
     "isEmergency": false,
     "timesSold": 890,
     "rackLocation": "D-02",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405536694.png"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405536694.png",
+    "activeIngredient": "Irbésartan / Hydrochlorothiazide",
+    "dosageForm": "300mg / 12.5mg",
+    "batchNumber": "LOT-CA-2809",
+    "pharmacyId": "p2",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m9_01",
+        "batchNumber": "LOT-CA-2809",
+        "quantity": 60,
+        "expiryDate": "2028-09-15",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "active"
+      }
+    ]
   },
   {
     "id": "m10",
@@ -137,7 +292,22 @@
     "isEmergency": true,
     "timesSold": 240,
     "rackLocation": "E-طوارئ",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405527646.jpg"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405527646.jpg",
+    "activeIngredient": "Énoxaparine sodique",
+    "dosageForm": "4000 UI anti-Xa / 0.4ml",
+    "batchNumber": "LOT-LV-2701",
+    "pharmacyId": "p1",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m10_01",
+        "batchNumber": "LOT-LV-2701",
+        "quantity": 18,
+        "expiryDate": "2027-01-10",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "near_expiry"
+      }
+    ]
   },
   {
     "id": "m11",
@@ -151,6 +321,21 @@
     "isEmergency": false,
     "timesSold": 320,
     "rackLocation": "D-15",
-    "imageUrl": "/src/assets/images/regenerated_image_1780405538700.webp"
+    "imageUrl": "/src/assets/images/regenerated_image_1780405538700.webp",
+    "activeIngredient": "Fil de suture stérile résorbable",
+    "dosageForm": "معقم — علبة 12",
+    "batchNumber": "LOT-ST-2806",
+    "pharmacyId": "p3",
+    "lastUpdatedAt": "2026-12-18T13:57:04.913Z",
+    "batches": [
+      {
+        "id": "batch_m11_01",
+        "batchNumber": "LOT-ST-2806",
+        "quantity": 80,
+        "expiryDate": "2028-06-30",
+        "receivedAt": "2026-12-18T13:57:04.913Z",
+        "status": "active"
+      }
+    ]
   }
 ]

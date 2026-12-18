@@ -17,7 +17,20 @@ import {
   ContactSubmission,
   CentralEmailNotification,
   Coupon,
+  DemandSignal,
+  StockMovement,
+  StockMovementType,
+  SyntheticScenarioConfig,
 } from "./src/types";
+import { buildPredictiveAnalyticsSummary } from "./src/utils/predictiveAnalytics";
+import { generateSyntheticPharmacyDataset, SyntheticScenarioType } from "./src/utils/syntheticDataGenerator";
+import { JsonDataRepository } from "./src/services/jsonFileRepository";
+import {
+  applyStockMovementToMedicine,
+  deductFefoBatches,
+  ensureInitialMedicineBatches,
+  summarizeBatchAvailability,
+} from "./src/services/medicineDomain";
 import { sendTwilioSms, sendTwilioWhatsApp } from "./src/utils/twilioService";
 import {
   sendEmail,
@@ -36,6 +49,7 @@ import {
 dotenv.config();
 
 const app = express();
+app.set("trust proxy", 1);
 const PORT = 3000;
 
 // Custom CORS headers to facilitate cross-origin requests from native Android webviews & mobile PWAs
@@ -188,6 +202,18 @@ const CONTACTS_FILE = path.join(process.cwd(), "data_contacts.json");
 const EMAIL_LOGS_FILE = path.join(process.cwd(), "data_email_notifications.json");
 const VERIFICATIONS_FILE = path.join(process.cwd(), "data_verifications.json");
 const COUPONS_FILE = path.join(process.cwd(), "data_coupons.json");
+const DEMAND_SIGNALS_FILE = path.join(process.cwd(), "data_demand_signals.json");
+const ANALYTICS_CONFIG_FILE = path.join(process.cwd(), "data_analytics_config.json");
+const MOVEMENTS_FILE = path.join(process.cwd(), "data_movements.json");
+
+const dataRepo = new JsonDataRepository({
+  medicinesFile: MEDICINES_FILE,
+  movementsFile: MOVEMENTS_FILE,
+  salesFile: SALES_FILE,
+  reservationsFile: RESERVATIONS_FILE,
+  pharmaciesFile: PHARMACIES_FILE,
+  demandSignalsFile: DEMAND_SIGNALS_FILE,
+});
 
 // Helper functions for reading/writing persistent data with atomic writes
 function readJsonFile<T>(filePath: string, defaultValue: T): T {
@@ -225,17 +251,72 @@ function writeJsonFile<T>(filePath: string, value: T): void {
 
 // Default initial datasets as seeds (Prices in realistic Algerian Dinars DZD)
 const initialMedicines: Medicine[] = [
-  { id: "m1", name: "Doliprane 1000mg (باراسيتامول)", price: 210, quantity: 120, expiryDate: "2026-11-12", barcode: "3400935570535", manufacturer: "Sanofi", category: "general", isEmergency: false, timesSold: 1540, rackLocation: "A-12", imageUrl: "/src/assets/images/regenerated_image_1780405528293.webp" },
-  { id: "m2", name: "Spasfon (مضاد تشنج)", price: 340, quantity: 15, expiryDate: "2026-06-15", barcode: "3400932204543", manufacturer: "Teva", category: "general", isEmergency: false, timesSold: 420, rackLocation: "B-03", imageUrl: "/src/assets/images/regenerated_image_1780405529114.jpg" },
-  { id: "m3", name: "Augmentin 1g (مضاد حيوي)", price: 890, quantity: 24, expiryDate: "2026-05-30", barcode: "3400935593534", manufacturer: "GSK", category: "antibiotic", isEmergency: false, timesSold: 850, rackLocation: "C-08", imageUrl: "/src/assets/images/regenerated_image_1780405531769.png" },
-  { id: "m4", name: "Loxen 50mg (أمبولات ضغط استعجالي)", price: 1450, quantity: 12, expiryDate: "2026-08-20", barcode: "3400933221105", manufacturer: "Novartis", category: "emergency", isEmergency: true, timesSold: 120, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405534017.jpg" },
-  { id: "m5", name: "Adrenaline 1mg (ادرينالين منقذ للحياة)", price: 920, quantity: 8, expiryDate: "2026-06-10", barcode: "3400930030206", manufacturer: "Saidal", category: "emergency", isEmergency: true, timesSold: 85, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405534497.png" },
-  { id: "m6", name: "Clavoxil 500mg (مضاد حيوي)", price: 650, quantity: 45, expiryDate: "2027-02-18", barcode: "3400936611299", manufacturer: "Saidal", category: "antibiotic", isEmergency: false, timesSold: 300, rackLocation: "C-05", imageUrl: "/src/assets/images/regenerated_image_1780405535088.png" },
-  { id: "m7", name: "Ventoline 100mcg (بخاخ ربو استعجالي)", price: 480, quantity: 18, expiryDate: "2026-12-01", barcode: "3400931211116", manufacturer: "GSK", category: "emergency", isEmergency: true, timesSold: 980, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405535582.jpg" },
-  { id: "m8", name: "Glucagen Hypokit (حقنة سكري استعجالية)", price: 2850, quantity: 8, expiryDate: "2026-05-25", barcode: "3400933112229", manufacturer: "Novo Nordisk", category: "emergency", isEmergency: true, timesSold: 210, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405536282.webp" },
-  { id: "m9", name: "Co-Aprovel 300mg (ضغط الدم المزمن)", price: 1620, quantity: 60, expiryDate: "2028-09-15", barcode: "3400937711221", manufacturer: "Sanofi", category: "chronic", isEmergency: false, timesSold: 890, rackLocation: "D-02", imageUrl: "/src/assets/images/regenerated_image_1780405536694.png" },
-  { id: "m10", name: "Lovenox 4000 UI (حقن مضادة للتخثر)", price: 2100, quantity: 18, expiryDate: "2027-01-10", barcode: "3400935570222", manufacturer: "Sanofi", category: "emergency", isEmergency: true, timesSold: 240, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405527646.jpg" },
-  { id: "m11", name: "خيط جراحي معقم (Suture Chirurgicale)", price: 350, quantity: 80, expiryDate: "2028-06-30", barcode: "3400938811223", manufacturer: "Teva", category: "general", isEmergency: false, timesSold: 320, rackLocation: "D-15", imageUrl: "/src/assets/images/regenerated_image_1780405538700.webp" }
+  {
+    id: "m1",
+    name: "Doliprane 1000mg (باراسيتامول)",
+    activeIngredient: "Paracétamol (باراسيتامول)",
+    dosageForm: "1000 mg — علبة 8 أقراص",
+    price: 210,
+    quantity: 120,
+    expiryDate: "2026-11-12",
+    batchNumber: "LOT-DL-2611",
+    barcode: "3400935570535",
+    manufacturer: "Sanofi",
+    category: "general",
+    isEmergency: false,
+    timesSold: 1540,
+    rackLocation: "A-12",
+    imageUrl: "/src/assets/images/regenerated_image_1780405528293.webp",
+    pharmacyId: "p1",
+    pharmacyName: "صيدلية الشفاء (الطارف مركز - صيدليتك الحالية)",
+    pharmacistApprovedAlternatives: [
+      {
+        name: "Paralgan 1000mg (بارالغان)",
+        activeIngredient: "Paracétamol (باراسيتامول)",
+        dosageForm: "1000 mg",
+        note: "نفس المادة الفعالة والجرعة — يُصرف فقط بعد موافقة الصيدلي.",
+        approvedBy: "د. سليم عبد القادر",
+        approvedAt: "2026-05-01T09:00:00Z",
+      },
+    ],
+  },
+  { id: "m2", name: "Spasfon (مضاد تشنج)", activeIngredient: "Phloroglucinol / Triméthylphloroglucinol", dosageForm: "أقراص مغلفة", price: 340, quantity: 15, expiryDate: "2026-06-15", batchNumber: "LOT-SP-2606", barcode: "3400932204543", manufacturer: "Teva", category: "general", isEmergency: false, timesSold: 420, rackLocation: "B-03", imageUrl: "/src/assets/images/regenerated_image_1780405529114.jpg", pharmacyId: "p1" },
+  {
+    id: "m3",
+    name: "Augmentin 1g (مضاد حيوي)",
+    activeIngredient: "Amoxicilline / Acide clavulanique",
+    dosageForm: "1g / 125mg — أكياس",
+    price: 890,
+    quantity: 24,
+    expiryDate: "2026-05-30",
+    batchNumber: "LOT-AG-2605",
+    barcode: "3400935593534",
+    manufacturer: "GSK",
+    category: "antibiotic",
+    isEmergency: false,
+    timesSold: 850,
+    rackLocation: "C-08",
+    imageUrl: "/src/assets/images/regenerated_image_1780405531769.png",
+    pharmacyId: "p1",
+    pharmacistApprovedAlternatives: [
+      {
+        name: "Clavoxil 500mg (مضاد حيوي)",
+        activeIngredient: "Amoxicilline / Acide clavulanique",
+        dosageForm: "500mg — يتطلب تعديل الجرعة بوصفة",
+        note: "صنف مكافئ مخبرياً بإنتاج محلي (صيدال) — لا يُستبدل إلا بموافقة الصيدلي أو الطبيب.",
+        approvedBy: "د. سليم عبد القادر",
+        approvedAt: "2026-05-02T11:30:00Z",
+      },
+    ],
+  },
+  { id: "m4", name: "Loxen 50mg (أمبولات ضغط استعجالي)", activeIngredient: "Nicardipine", dosageForm: "محلول للحقن الوريدي 10mg/10ml", price: 1450, quantity: 12, expiryDate: "2026-08-20", batchNumber: "LOT-LX-2608", barcode: "3400933221105", manufacturer: "Novartis", category: "emergency", isEmergency: true, timesSold: 120, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405534017.jpg", pharmacyId: "p1" },
+  { id: "m5", name: "Adrenaline 1mg (ادرينالين منقذ للحياة)", activeIngredient: "Épinéphrine (Adrénaline)", dosageForm: "أمبولات 1mg/ml", price: 920, quantity: 8, expiryDate: "2026-06-10", batchNumber: "LOT-AD-2606", barcode: "3400930030206", manufacturer: "Saidal", category: "emergency", isEmergency: true, timesSold: 85, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405534497.png", pharmacyId: "p1" },
+  { id: "m6", name: "Clavoxil 500mg (مضاد حيوي)", activeIngredient: "Amoxicilline / Acide clavulanique", dosageForm: "500mg — أقراص", price: 650, quantity: 45, expiryDate: "2027-02-18", batchNumber: "LOT-CX-2702", barcode: "3400936611299", manufacturer: "Saidal", category: "antibiotic", isEmergency: false, timesSold: 300, rackLocation: "C-05", imageUrl: "/src/assets/images/regenerated_image_1780405535088.png", pharmacyId: "p2" },
+  { id: "m7", name: "Ventoline 100mcg (بخاخ ربو استعجالي)", activeIngredient: "Salbutamol", dosageForm: "بخاخ استنشاق 100 µg", price: 480, quantity: 18, expiryDate: "2026-12-01", batchNumber: "LOT-VT-2612", barcode: "3400931211116", manufacturer: "GSK", category: "emergency", isEmergency: true, timesSold: 980, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405535582.jpg", pharmacyId: "p1" },
+  { id: "m8", name: "Glucagen Hypokit (حقنة سكري استعجالية)", activeIngredient: "Glucagon", dosageForm: "1mg — طقم حقن استعجالي", price: 2850, quantity: 8, expiryDate: "2026-05-25", batchNumber: "LOT-GK-2605", barcode: "3400933112229", manufacturer: "Novo Nordisk", category: "emergency", isEmergency: true, timesSold: 210, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405536282.webp", pharmacyId: "p1" },
+  { id: "m9", name: "Co-Aprovel 300mg (ضغط الدم المزمن)", activeIngredient: "Irbésartan / Hydrochlorothiazide", dosageForm: "300mg / 12.5mg", price: 1620, quantity: 60, expiryDate: "2028-09-15", batchNumber: "LOT-CA-2809", barcode: "3400937711221", manufacturer: "Sanofi", category: "chronic", isEmergency: false, timesSold: 890, rackLocation: "D-02", imageUrl: "/src/assets/images/regenerated_image_1780405536694.png", pharmacyId: "p2" },
+  { id: "m10", name: "Lovenox 4000 UI (حقن مضادة للتخثر)", activeIngredient: "Énoxaparine sodique", dosageForm: "4000 UI anti-Xa / 0.4ml", price: 2100, quantity: 18, expiryDate: "2027-01-10", batchNumber: "LOT-LV-2701", barcode: "3400935570222", manufacturer: "Sanofi", category: "emergency", isEmergency: true, timesSold: 240, rackLocation: "E-طوارئ", imageUrl: "/src/assets/images/regenerated_image_1780405527646.jpg", pharmacyId: "p1" },
+  { id: "m11", name: "خيط جراحي معقم (Suture Chirurgicale)", activeIngredient: "Fil de suture stérile résorbable", dosageForm: "معقم — علبة 12", price: 350, quantity: 80, expiryDate: "2028-06-30", batchNumber: "LOT-ST-2806", barcode: "3400938811223", manufacturer: "Teva", category: "general", isEmergency: false, timesSold: 320, rackLocation: "D-15", imageUrl: "/src/assets/images/regenerated_image_1780405538700.webp", pharmacyId: "p3" }
 ];
 
 const initialSales: Sale[] = [
@@ -255,9 +336,9 @@ const initialReservations: Reservation[] = [
 ];
 
 const initialPharmacies: Pharmacy[] = [
-  { id: "p1", name: "صيدلية الشفاء (الطارف مركز - صيدليتك الحالية)", address: "نهج جبهة التحرير الوطني، الطارف مركز", phone: "038 60 12 34", lat: 36.7686, lng: 8.3134, district: "الطارف" },
-  { id: "p2", name: "صيدلية ابن رشد (القالة)", address: "طريق الميناء القديم، القالة، ولاية الطارف", phone: "038 64 55 99", lat: 36.8944, lng: 8.4411, district: "القالة" },
-  { id: "p3", name: "صيدلية الشاطئ (بلدية الشط)", address: "شارع أول نوفمبر، بلدية الشط، ولاية الطارف", phone: "038 67 22 11", lat: 36.8200, lng: 7.8200, district: "الشط" }
+  { id: "p1", name: "صيدلية الشفاء (الطارف مركز - صيدليتك الحالية)", address: "نهج جبهة التحرير الوطني، الطارف مركز", phone: "038 60 12 34", lat: 36.7686, lng: 8.3134, district: "الطارف", isOnDuty: true, dutySchedule: "مناوبة ليلية 20:00 - 08:00" },
+  { id: "p2", name: "صيدلية ابن رشد (القالة)", address: "طريق الميناء القديم، القالة، ولاية الطارف", phone: "038 64 55 99", lat: 36.8944, lng: 8.4411, district: "القالة", isOnDuty: true, dutySchedule: "مناوبة نهاية الأسبوع 24/24" },
+  { id: "p3", name: "صيدلية الشاطئ (بلدية الشط)", address: "شارع أول نوفمبر، بلدية الشط، ولاية الطارف", phone: "038 67 22 11", lat: 36.8200, lng: 7.8200, district: "الشط", isOnDuty: false, dutySchedule: "دوام نهاري 08:00 - 19:30" }
 ];
 
 interface UserWithPassword extends User {
@@ -303,12 +384,37 @@ const initialEvaluations: AppEvaluation[] = [
   }
 ];
 
-// Initialize dynamic datasets with file backups
-let medicines: Medicine[] = readJsonFile(MEDICINES_FILE, initialMedicines);
+// Initialize dynamic datasets with non-destructive schema enrichment
+const seedMedMap = new Map(initialMedicines.map((m) => [m.id, m]));
+let medicines: Medicine[] = readJsonFile(MEDICINES_FILE, initialMedicines).map((m) => {
+  const seed = seedMedMap.get(m.id);
+  return ensureInitialMedicineBatches({
+    ...m,
+    activeIngredient: m.activeIngredient || seed?.activeIngredient,
+    dosageForm: m.dosageForm || seed?.dosageForm,
+    batchNumber: m.batchNumber || seed?.batchNumber,
+    pharmacyId: m.pharmacyId || seed?.pharmacyId || "p1",
+    pharmacistApprovedAlternatives:
+      m.pharmacistApprovedAlternatives && m.pharmacistApprovedAlternatives.length > 0
+        ? m.pharmacistApprovedAlternatives
+        : seed?.pharmacistApprovedAlternatives,
+    lastUpdatedAt: m.lastUpdatedAt || new Date().toISOString(),
+  });
+});
 let sales: Sale[] = readJsonFile(SALES_FILE, initialSales);
 let suppliers: Supplier[] = readJsonFile(SUPPLIERS_FILE, initialSuppliers);
 let reservations: Reservation[] = readJsonFile(RESERVATIONS_FILE, initialReservations);
-let targetPharmacies: Pharmacy[] = readJsonFile(PHARMACIES_FILE, initialPharmacies);
+const seedPharmMap = new Map(initialPharmacies.map((p) => [p.id, p]));
+let targetPharmacies: Pharmacy[] = readJsonFile(PHARMACIES_FILE, initialPharmacies).map((p) => {
+  const seed = seedPharmMap.get(p.id);
+  return {
+    ...p,
+    isOnDuty: typeof p.isOnDuty === "boolean" ? p.isOnDuty : (seed?.isOnDuty ?? false),
+    dutySchedule: p.dutySchedule || seed?.dutySchedule || "دوام نهاري 08:00 - 19:30",
+    lastStockSyncAt: p.lastStockSyncAt || new Date().toISOString(),
+  };
+});
+let stockMovements: StockMovement[] = readJsonFile<StockMovement[]>(MOVEMENTS_FILE, []);
 interface EmailVerificationRecord {
   email: string;
   codeHash: string;
@@ -362,6 +468,22 @@ let contactSubmissions: ContactSubmission[] = readJsonFile(CONTACTS_FILE, []);
 let centralEmailLogs: CentralEmailNotification[] = readJsonFile(EMAIL_LOGS_FILE, []);
 let emailVerifications: EmailVerificationRecord[] = readJsonFile(VERIFICATIONS_FILE, []);
 let coupons: Coupon[] = readJsonFile(COUPONS_FILE, initialCoupons);
+let demandSignals: DemandSignal[] = readJsonFile(DEMAND_SIGNALS_FILE, []);
+interface PersistedAnalyticsConfig {
+  syntheticConfig: SyntheticScenarioConfig;
+  consentedPharmacyIds: string[];
+}
+const defaultAnalyticsConfig: PersistedAnalyticsConfig = {
+  syntheticConfig: {
+    enabled: false,
+    scenario: "balanced",
+    daysHistory: 42,
+    seed: 202621,
+    lastGeneratedAt: new Date().toISOString(),
+  },
+  consentedPharmacyIds: targetPharmacies.map((p) => p.id),
+};
+let analyticsConfig: PersistedAnalyticsConfig = readJsonFile(ANALYTICS_CONFIG_FILE, defaultAnalyticsConfig);
 
 function upsertCentralEmailLog(params: {
   sourceType: CentralEmailNotification["sourceType"];
@@ -491,74 +613,73 @@ function sanitizePublicEvaluation(ev: AppEvaluation): AppEvaluation {
   };
 }
 
-// Helper to generate alerts dynamically
+// Helper to generate batch-aware alerts dynamically
 function getDynamicAlerts(): Alert[] {
   const alerts: Alert[] = [];
   const currentDate = new Date();
+  const nowMs = currentDate.getTime();
   const todayIso = currentDate.toISOString().split("T")[0];
 
-  medicines.forEach(m => {
-    const expiry = new Date(m.expiryDate);
-    if (isNaN(expiry.getTime())) return;
-    const diffTime = expiry.getTime() - currentDate.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  medicines.forEach((m) => {
+    const batchSummary = summarizeBatchAvailability(m, nowMs);
+    const diffDays = batchSummary.daysUntilExpiry;
 
-    if (diffDays <= 0) {
+    if (batchSummary.expiredQuantity > 0 || (diffDays !== null && diffDays <= 0)) {
       alerts.push({
         id: `alt-exp-${m.id}`,
         type: "expiry",
         severity: "critical",
-        title: "دواء منتهي الصلاحية!",
-        message: `الدواء ${m.name} انتهت صلاحيته بتاريخ ${m.expiryDate}. يرجى عزله لمنع بيعه وتقليل الخسائر.`,
+        title: "دواء / دفعة منتهية الصلاحية!",
+        message: `الدواء ${m.name} يحتوي على ${batchSummary.expiredQuantity || m.quantity} وحدة منتهية الصلاحية (${batchSummary.nearestActiveExpiryDate || m.expiryDate}). يرجى عزلها فوراً عبر سجل الحركات.`,
         date: todayIso,
         medicineId: m.id,
-        solved: false
+        solved: false,
       });
-    } else if (diffDays <= 30) {
+    } else if (diffDays !== null && diffDays <= 30) {
       alerts.push({
         id: `alt-exp-${m.id}`,
         type: "expiry",
         severity: "critical",
         title: `قرب انتهاء الصلاحية (${diffDays} يوم)`,
-        message: `الدواء ${m.name} سينتهي قريباً جداً في تاريخ ${m.expiryDate}. اعرضه للبيع بسعر مخفض أو تواصل مع المورد.`,
+        message: `الدواء ${m.name} سينتهي قريباً جداً في تاريخ ${batchSummary.nearestActiveExpiryDate || m.expiryDate}. يُوصى بتطبيق صرف FEFO للدفعة الأقرب.`,
         date: todayIso,
         medicineId: m.id,
-        solved: false
+        solved: false,
       });
-    } else if (diffDays <= 90) {
+    } else if (diffDays !== null && diffDays <= 90) {
       alerts.push({
         id: `alt-exp-${m.id}`,
         type: "expiry",
         severity: "warning",
         title: "قرب انتهاء الصلاحية (أقل من 3 أشهر)",
-        message: `الدواء ${m.name} لديه أقل من 90 يوماً للصلاحية (${m.expiryDate}). المتابعة مطلوبة.`,
+        message: `الدواء ${m.name} لديه أقل من 90 يوماً للصلاحية (${batchSummary.nearestActiveExpiryDate || m.expiryDate}). المتابعة مطلوبة.`,
         date: todayIso,
         medicineId: m.id,
-        solved: false
+        solved: false,
       });
     }
 
-    if (m.quantity === 0) {
+    if (batchSummary.usableQuantity === 0) {
       alerts.push({
         id: `alt-stk-${m.id}`,
         type: "stock",
         severity: "critical",
-        title: "نفاد المخزون تماماً!",
-        message: `دواء ${m.name} غير متوفر حالياً. يتساءل المرضى عنه بشكل كبير، وبخاصة إذا كان دواء استعجالياً.`,
+        title: "نفاد الرصيد القابل للاستخدام!",
+        message: `دواء ${m.name} غير متوفر برصيد صالح حالياً (0 وحدة قابلة للصرف). يتساءل المرضى عنه، وبخاصة إذا كان استعجالياً.`,
         date: todayIso,
         medicineId: m.id,
-        solved: false
+        solved: false,
       });
-    } else if (m.quantity <= 5) {
+    } else if (batchSummary.usableQuantity <= 5) {
       alerts.push({
         id: `alt-stk-${m.id}`,
         type: "stock",
         severity: "warning",
         title: "مخزون حرج (كمية منخفضة)",
-        message: `تنبيه: الكمية المتبقية من ${m.name} هي ${m.quantity} وحدات فقط. يرجى طلب التزود من الموردين.`,
+        message: `تنبيه: الكمية الصالحة المتبقية من ${m.name} هي ${batchSummary.usableQuantity} وحدات فقط. يرجى طلب التزود من الموردين.`,
         date: todayIso,
         medicineId: m.id,
-        solved: false
+        solved: false,
       });
     }
   });
@@ -570,6 +691,7 @@ function getDynamicAlerts(): Alert[] {
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const dispatchIpRateStore = new Map<string, RateLimitBucket>();
+const demandSignalIpRateStore = new Map<string, RateLimitBucket>();
 
 interface SessionUser {
   id: string;
@@ -674,6 +796,8 @@ app.get("/api/data", (req, res) => {
     alerts: getDynamicAlerts(),
     pharmacies: targetPharmacies,
     coupons,
+    stockMovements: isStaff ? stockMovements.slice(0, 300) : [],
+    storageCapabilities: dataRepo.getCapabilities(),
   });
 });
 
@@ -681,15 +805,255 @@ app.get("/api/data", (req, res) => {
 app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
-    version: "2.3.0",
+    version: "2.4.0",
     timestamp: new Date().toISOString(),
+    storageCapabilities: dataRepo.getCapabilities(),
     counts: {
       medicines: medicines.length,
       sales: sales.length,
       reservations: reservations.length,
       pharmacies: targetPharmacies.length,
       coupons: coupons.length,
+      stockMovements: stockMovements.length,
     },
+  });
+});
+
+// Anonymized Citizen Search / Demand Signal Logger (zero PII persisted)
+app.post("/api/analytics/demand-signal", (req, res) => {
+  const clientIp = getClientIp(req);
+  const ipRate = checkRateLimit(demandSignalIpRateStore, clientIp, 30, 60 * 1000);
+  if (!ipRate.allowed) {
+    return res.status(429).json({ ok: false, error: "Too many analytics signals." });
+  }
+
+  const { commune, medicineId, medicineName, category, available } = req.body || {};
+  const cleanName = String(medicineName || "").trim().slice(0, 120);
+  if (!cleanName) {
+    return res.status(400).json({ ok: false, error: "medicineName is required" });
+  }
+  const cleanCommune = String(commune || "الطارف").trim().slice(0, 60) || "الطارف";
+  const cleanCategory = String(category || "general").trim().slice(0, 40) || "general";
+
+  const entry: DemandSignal = {
+    id: `sig_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    commune: cleanCommune,
+    medicineId: medicineId ? String(medicineId).slice(0, 60) : undefined,
+    medicineName: cleanName,
+    category: cleanCategory,
+    available: Boolean(available),
+    timestamp: new Date().toISOString(),
+  };
+
+  demandSignals = [entry, ...demandSignals].slice(0, 1000);
+  writeJsonFile(DEMAND_SIGNALS_FILE, demandSignals);
+  return res.json({ ok: true });
+});
+
+// Analytics Sandbox & Pharmacy Consent Configuration (Staff Only)
+app.get("/api/analytics/config", requireRoles("pharmacist", "admin"), (req, res) => {
+  return res.json({
+    syntheticConfig: analyticsConfig.syntheticConfig,
+    consentedPharmacyIds: analyticsConfig.consentedPharmacyIds,
+    totalPharmacies: targetPharmacies.length,
+  });
+});
+
+app.post("/api/analytics/config", requireRoles("pharmacist", "admin"), (req, res) => {
+  const { enabled, scenario, daysHistory, seed, consentedPharmacyIds } = req.body || {};
+  const allowedScenarios: SyntheticScenarioType[] = [
+    "balanced",
+    "demand_surge",
+    "supply_disruption",
+    "expiry_stress",
+  ];
+  if (typeof enabled === "boolean") {
+    analyticsConfig.syntheticConfig.enabled = enabled;
+  }
+  if (scenario && allowedScenarios.includes(scenario)) {
+    analyticsConfig.syntheticConfig.scenario = scenario;
+  }
+  if (daysHistory !== undefined) {
+    const d = Math.max(14, Math.min(90, Math.round(Number(daysHistory) || 42)));
+    analyticsConfig.syntheticConfig.daysHistory = d;
+  }
+  if (seed !== undefined) {
+    const s = Math.max(1, Math.round(Number(seed) || 202621));
+    analyticsConfig.syntheticConfig.seed = s;
+  }
+  analyticsConfig.syntheticConfig.lastGeneratedAt = new Date().toISOString();
+
+  if (Array.isArray(consentedPharmacyIds)) {
+    const validIds = new Set(targetPharmacies.map((p) => p.id));
+    analyticsConfig.consentedPharmacyIds = consentedPharmacyIds
+      .map((id) => String(id))
+      .filter((id) => validIds.has(id));
+  }
+
+  writeJsonFile(ANALYTICS_CONFIG_FILE, analyticsConfig);
+  return res.json({
+    ok: true,
+    syntheticConfig: analyticsConfig.syntheticConfig,
+    consentedPharmacyIds: analyticsConfig.consentedPharmacyIds,
+  });
+});
+
+// Predictive Inventory Forecasting & Regional Pharmaceutical Intelligence Engine v2.1 (Staff Only)
+app.get("/api/analytics/predictive", requireRoles("pharmacist", "admin"), (req, res) => {
+  const leadTimeDays = Number(req.query.leadTimeDays) || 3;
+  const targetCoverageDays = Number(req.query.targetCoverageDays) || 15;
+  const rawPeriod = String(req.query.periodDays || "all").trim().toLowerCase();
+  const periodDays = rawPeriod !== "all" && Number.isFinite(Number(rawPeriod)) && Number(rawPeriod) > 0
+    ? Math.round(Number(rawPeriod))
+    : null;
+  const communeFilter = req.query.commune ? String(req.query.commune).trim() : null;
+
+  const requestedMode = String(req.query.mode || "").trim();
+  const dataMode: "real_only" | "sandbox_simulation" =
+    requestedMode === "sandbox_simulation"
+      ? "sandbox_simulation"
+      : requestedMode === "real_only"
+        ? "real_only"
+        : analyticsConfig.syntheticConfig.enabled
+          ? "sandbox_simulation"
+          : "real_only";
+
+  const requestedScenario = String(req.query.scenario || analyticsConfig.syntheticConfig.scenario) as SyntheticScenarioType;
+  const allowedScenarios: SyntheticScenarioType[] = [
+    "balanced",
+    "demand_surge",
+    "supply_disruption",
+    "expiry_stress",
+  ];
+  const scenario: SyntheticScenarioType = allowedScenarios.includes(requestedScenario)
+    ? requestedScenario
+    : "balanced";
+
+  const realDemandSignals = demandSignals.filter((s) => !s.isSynthetic);
+
+  if (dataMode === "sandbox_simulation") {
+    const synthetic = generateSyntheticPharmacyDataset({
+      scenario,
+      daysHistory: analyticsConfig.syntheticConfig.daysHistory,
+      seed: analyticsConfig.syntheticConfig.seed,
+      pharmacies: targetPharmacies,
+    });
+
+    const summary = buildPredictiveAnalyticsSummary({
+      medicines: synthetic.medicines,
+      sales: synthetic.sales,
+      reservations: [],
+      pharmacies: targetPharmacies,
+      demandSignals: synthetic.demandSignals,
+      dailySeriesByMedicine: synthetic.dailySeriesByMedicine,
+      leadTimeDays,
+      targetCoverageDays,
+      dataMode: "sandbox_simulation",
+      consentedPharmacyIds: analyticsConfig.consentedPharmacyIds,
+      periodDays,
+      communeFilter,
+    });
+
+    return res.json({
+      ...summary,
+      syntheticConfig: { ...analyticsConfig.syntheticConfig, scenario, enabled: true },
+      consentedPharmacyIds: analyticsConfig.consentedPharmacyIds,
+    });
+  }
+
+  const consentedPharms = targetPharmacies.filter((p) =>
+    analyticsConfig.consentedPharmacyIds.includes(p.id)
+  );
+  const summary = buildPredictiveAnalyticsSummary({
+    medicines,
+    sales,
+    reservations,
+    pharmacies: consentedPharms.length > 0 ? consentedPharms : targetPharmacies,
+    demandSignals: realDemandSignals,
+    leadTimeDays,
+    targetCoverageDays,
+    dataMode: "real_only",
+    consentedPharmacyIds: analyticsConfig.consentedPharmacyIds,
+    periodDays,
+    communeFilter,
+  });
+
+  return res.json({
+    ...summary,
+    syntheticConfig: { ...analyticsConfig.syntheticConfig, enabled: false },
+    consentedPharmacyIds: analyticsConfig.consentedPharmacyIds,
+  });
+});
+
+// Stock Movements & Batches Ledger API (Pharmacist / Admin)
+app.get("/api/stock-movements", requireRoles("pharmacist", "admin"), (req, res) => {
+  const medicineId = req.query.medicineId ? String(req.query.medicineId).trim() : "";
+  const type = req.query.type ? String(req.query.type).trim() : "";
+  let filtered = stockMovements;
+  if (medicineId) filtered = filtered.filter((m) => m.medicineId === medicineId);
+  if (type && type !== "all") filtered = filtered.filter((m) => m.type === type);
+  return res.json({
+    movements: filtered.slice(0, 500),
+    total: filtered.length,
+    storageCapabilities: dataRepo.getCapabilities(),
+  });
+});
+
+app.post("/api/stock-movements", requireRoles("pharmacist", "admin"), (req, res) => {
+  const sessionUser = (req as any).sessionUser as SessionUser;
+  const { medicineId, type, quantity, batchNumber, expiryDate, supplierName, reason } = req.body || {};
+  const allowedTypes: StockMovementType[] = ["in", "out", "adjustment", "expired_quarantine"];
+  if (!medicineId || !allowedTypes.includes(type)) {
+    return res.status(400).json({ error: "معرف الدواء ونوع الحركة (دخول / صرف / تسوية / عزل منتهي) مطلوبان." });
+  }
+  const idx = medicines.findIndex((m) => m.id === medicineId);
+  if (idx < 0) {
+    return res.status(404).json({ error: "الدواء غير موجود في المخزون." });
+  }
+
+  const parsedQty = Math.round(Number(quantity));
+  if (!Number.isFinite(parsedQty) || (type !== "expired_quarantine" && type !== "adjustment" && parsedQty <= 0) || (type === "adjustment" && parsedQty < 0)) {
+    return res.status(400).json({ error: "يرجى إدخال كمية صالحة لحركة المخزون." });
+  }
+
+  const targetMed = medicines[idx];
+  if (type === "out") {
+    const usable = summarizeBatchAvailability(targetMed).usableQuantity;
+    if (usable < parsedQty) {
+      return res.status(400).json({ error: `الكمية القابلة للاستخدام (${usable}) غير كافية لصرف ${parsedQty} وحدة.` });
+    }
+  }
+
+  const { updatedMedicine, movement } = applyStockMovementToMedicine({
+    medicine: targetMed,
+    type,
+    quantity: parsedQty,
+    batchNumber,
+    expiryDate,
+    supplierName,
+    reason,
+    actorName: sessionUser.name,
+    actorRole: sessionUser.role === "admin" ? "admin" : "pharmacist",
+    pharmacyId: targetMed.pharmacyId || "p1",
+  });
+
+  medicines[idx] = updatedMedicine;
+  stockMovements = [movement, ...stockMovements];
+
+  const pharmIdx = targetPharmacies.findIndex((p) => p.id === (updatedMedicine.pharmacyId || "p1"));
+  if (pharmIdx >= 0) {
+    targetPharmacies[pharmIdx] = { ...targetPharmacies[pharmIdx], lastStockSyncAt: movement.createdAt };
+    dataRepo.savePharmacies(targetPharmacies);
+  }
+
+  dataRepo.saveMedicines(medicines);
+  dataRepo.saveMovements(stockMovements);
+
+  return res.json({
+    success: true,
+    movement,
+    updatedMedicine,
+    alerts: getDynamicAlerts(),
   });
 });
 
@@ -783,7 +1147,8 @@ app.post("/api/auth/register", (req, res) => {
       writeJsonFile(USERS_FILE, users);
     }
     const { passwordHash, ...userProfile } = existing;
-    return res.json({ success: true, user: userProfile });
+    const token = signSessionToken(userProfile);
+    return res.json({ success: true, user: userProfile, token });
   }
 
   let userPharmacyId = undefined;
@@ -1027,75 +1392,163 @@ app.post("/api/auth/verify-email", (req, res) => {
 
 // 2. Add / Edit Medicine (Pharmacist / Admin)
 app.post("/api/medicine", requireRoles("pharmacist", "admin"), (req, res) => {
+  const sessionUser = (req as any).sessionUser as SessionUser;
   const { action, medicine } = req.body || {};
   if (!medicine || typeof medicine !== "object") {
     return res.status(400).json({ error: "بيانات الدواء مطلوبة" });
   }
+  const nowIso = new Date().toISOString();
+
   if (action === "add") {
     if (!String(medicine.name || "").trim()) {
       return res.status(400).json({ error: "اسم الدواء مطلوب" });
     }
-    const newMed: Medicine = {
-      ...medicine,
-      name: String(medicine.name).trim(),
-      price: Math.max(0, Number(medicine.price) || 0),
-      quantity: Math.max(0, Math.floor(Number(medicine.quantity) || 0)),
-      id: "m" + (medicines.length + 1) + "_" + Math.floor(Math.random() * 1000),
-      timesSold: Math.max(0, Number(medicine.timesSold) || 0)
-    };
-    medicines.push(newMed);
-    writeJsonFile(MEDICINES_FILE, medicines);
-    return res.json({ success: true, medicine: newMed });
+    const baseMed: Medicine = ensureInitialMedicineBatches(
+      {
+        ...medicine,
+        id: "m_" + Date.now() + "_" + Math.floor(100 + Math.random() * 899),
+        name: String(medicine.name).trim(),
+        activeIngredient: medicine.activeIngredient ? String(medicine.activeIngredient).trim() : undefined,
+        dosageForm: medicine.dosageForm ? String(medicine.dosageForm).trim() : undefined,
+        price: Math.max(0, Number(medicine.price) || 0),
+        quantity: Math.max(0, Math.floor(Number(medicine.quantity) || 0)),
+        timesSold: Math.max(0, Number(medicine.timesSold) || 0),
+        pharmacyId: medicine.pharmacyId || "p1",
+        lastUpdatedAt: nowIso,
+      },
+      nowIso
+    );
+    medicines.push(baseMed);
+    if (baseMed.quantity > 0) {
+      const initMovement: StockMovement = {
+        id: `mov_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        medicineId: baseMed.id,
+        medicineName: baseMed.name,
+        type: "in",
+        quantityDelta: baseMed.quantity,
+        previousQuantity: 0,
+        newQuantity: baseMed.quantity,
+        batchNumber: baseMed.batchNumber,
+        expiryDate: baseMed.expiryDate,
+        reason: "إضافة صنف جديد للمخزون",
+        actorName: sessionUser.name,
+        actorRole: sessionUser.role === "admin" ? "admin" : "pharmacist",
+        pharmacyId: baseMed.pharmacyId,
+        createdAt: nowIso,
+      };
+      stockMovements = [initMovement, ...stockMovements];
+      dataRepo.saveMovements(stockMovements);
+    }
+    dataRepo.saveMedicines(medicines);
+    return res.json({ success: true, medicine: baseMed });
   } else if (action === "edit") {
     if (!medicine.id) {
       return res.status(400).json({ error: "معرف الدواء مطلوب للتعديل" });
     }
-    const idx = medicines.findIndex(m => m.id === medicine.id);
+    const idx = medicines.findIndex((m) => m.id === medicine.id);
     if (idx < 0) {
       return res.status(404).json({ error: "الدواء غير موجود" });
     }
-    const updatedMed: Medicine = {
-      ...medicines[idx],
+    const prevMed = medicines[idx];
+    const prevQty = prevMed.quantity;
+    const nextQty = medicine.quantity !== undefined ? Math.max(0, Math.floor(Number(medicine.quantity) || 0)) : prevMed.quantity;
+
+    let updatedMed: Medicine = {
+      ...prevMed,
       ...medicine,
-      price: medicine.price !== undefined ? Math.max(0, Number(medicine.price) || 0) : medicines[idx].price,
-      quantity: medicine.quantity !== undefined ? Math.max(0, Math.floor(Number(medicine.quantity) || 0)) : medicines[idx].quantity,
-      timesSold: medicine.timesSold !== undefined ? Math.max(0, Number(medicine.timesSold) || 0) : medicines[idx].timesSold,
+      price: medicine.price !== undefined ? Math.max(0, Number(medicine.price) || 0) : prevMed.price,
+      quantity: nextQty,
+      timesSold: medicine.timesSold !== undefined ? Math.max(0, Number(medicine.timesSold) || 0) : prevMed.timesSold,
+      lastUpdatedAt: nowIso,
     };
+
+    if (nextQty !== prevQty) {
+      const adjusted = applyStockMovementToMedicine({
+        medicine: prevMed,
+        type: "adjustment",
+        quantity: nextQty,
+        batchNumber: medicine.batchNumber || prevMed.batchNumber,
+        expiryDate: medicine.expiryDate || prevMed.expiryDate,
+        reason: "تعديل يدوي لبطاقة الدواء",
+        actorName: sessionUser.name,
+        actorRole: sessionUser.role === "admin" ? "admin" : "pharmacist",
+        pharmacyId: updatedMed.pharmacyId || "p1",
+      });
+      updatedMed = {
+        ...updatedMed,
+        batches: adjusted.updatedMedicine.batches,
+        quantity: adjusted.updatedMedicine.quantity,
+      };
+      stockMovements = [adjusted.movement, ...stockMovements];
+      dataRepo.saveMovements(stockMovements);
+    } else if (
+      Array.isArray(updatedMed.batches) &&
+      updatedMed.batches.length > 0 &&
+      (medicine.expiryDate !== undefined && medicine.expiryDate !== prevMed.expiryDate ||
+        medicine.batchNumber !== undefined && medicine.batchNumber !== prevMed.batchNumber)
+    ) {
+      const targetIdx = updatedMed.batches.findIndex(
+        (b) => b.status === "active" && (!prevMed.batchNumber || b.batchNumber === prevMed.batchNumber)
+      );
+      const patchIdx = targetIdx >= 0 ? targetIdx : 0;
+      const nextBatches = [...updatedMed.batches];
+      nextBatches[patchIdx] = {
+        ...nextBatches[patchIdx],
+        expiryDate: medicine.expiryDate || nextBatches[patchIdx].expiryDate,
+        batchNumber: medicine.batchNumber || nextBatches[patchIdx].batchNumber,
+      };
+      updatedMed = {
+        ...updatedMed,
+        batches: nextBatches,
+      };
+    }
+
     medicines[idx] = updatedMed;
-    writeJsonFile(MEDICINES_FILE, medicines);
+    dataRepo.saveMedicines(medicines);
     return res.json({ success: true, medicine: updatedMed });
   } else if (action === "delete") {
     if (!medicine.id) {
       return res.status(400).json({ error: "معرف الدواء مطلوب للحذف" });
     }
-    medicines = medicines.filter(m => m.id !== medicine.id);
-    writeJsonFile(MEDICINES_FILE, medicines);
+    medicines = medicines.filter((m) => m.id !== medicine.id);
+    dataRepo.saveMedicines(medicines);
     return res.json({ success: true });
   }
   res.status(400).json({ error: "Invalid action" });
 });
 
-// 3. Register Sales (Pharmacist / Admin)
+// 3. Register Sales with FEFO Batch Deduction & Ledger Recording (Pharmacist / Admin)
 app.post("/api/sale", requireRoles("pharmacist", "admin"), (req, res) => {
+  const sessionUser = (req as any).sessionUser as SessionUser;
   const { medicineId, quantity, discountAmount, couponApplied } = req.body || {};
   const parsedQty = Math.floor(Number(quantity));
   if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
     return res.status(400).json({ error: "يجب أن تكون الكمية المباعة أكبر من الصفر" });
   }
-  const med = medicines.find(m => m.id === medicineId);
-  if (!med) {
+  const medIdx = medicines.findIndex((m) => m.id === medicineId);
+  if (medIdx < 0) {
     return res.status(404).json({ error: "الدواء غير موجود" });
   }
-  const expDateObj = new Date(med.expiryDate);
-  if (!isNaN(expDateObj.getTime()) && expDateObj.getTime() <= Date.now()) {
-    return res.status(400).json({ error: `تنبيه سلامة: الدواء "${med.name}" منتهي الصلاحية (${med.expiryDate}) ولا يمكن بيعه في نقطة البيع.` });
+  const med = medicines[medIdx];
+  const batchSummary = summarizeBatchAvailability(med);
+  if (batchSummary.usableQuantity <= 0 && batchSummary.expiredQuantity > 0) {
+    return res.status(400).json({
+      error: `تنبيه سلامة: الدواء "${med.name}" منتهي الصلاحية (${med.expiryDate}) ولا يمكن بيعه في نقطة البيع.`,
+    });
   }
-  if (med.quantity < parsedQty) {
-    return res.status(400).json({ error: "الكمية المطلوبة أكبر من المتوفرة في المخزون" });
+  if (batchSummary.usableQuantity < parsedQty) {
+    return res.status(400).json({
+      error: `الكمية الصالحة المتوفرة (${batchSummary.usableQuantity}) أقل من الكمية المطلوبة (${parsedQty}).`,
+    });
   }
 
-  med.quantity -= parsedQty;
-  med.timesSold = (Number(med.timesSold) || 0) + parsedQty;
+  const prevQty = med.quantity;
+  const fefo = deductFefoBatches(med, parsedQty);
+  const updatedMed: Medicine = {
+    ...fefo.updatedMedicine,
+    timesSold: (Number(med.timesSold) || 0) + parsedQty,
+  };
+  medicines[medIdx] = updatedMed;
 
   const unitPrice = Number(med.price) || 0;
   const originalTotal = unitPrice * parsedQty;
@@ -1105,20 +1558,41 @@ app.post("/api/sale", requireRoles("pharmacist", "admin"), (req, res) => {
     : 0;
   const calculatedTotalPrice = Math.max(0, originalTotal - finalDiscount);
 
+  const invoiceNo = `INV-2026-${Math.floor(100 + Math.random() * 900)}`;
+  const nowIso = new Date().toISOString();
   const newSale: Sale = {
-    id: "s" + (sales.length + 1) + "_" + Math.floor(Math.random() * 1000),
+    id: "s_" + Date.now() + "_" + Math.floor(100 + Math.random() * 899),
     medicineId,
     medicineName: med.name,
     quantity: parsedQty,
     price: unitPrice,
     totalPrice: Number(calculatedTotalPrice.toFixed(2)),
-    date: new Date().toISOString(),
-    invoiceNo: `INV-2026-${Math.floor(100 + Math.random() * 900)}`,
+    date: nowIso,
+    invoiceNo,
     discountAmount: finalDiscount > 0 ? Number(finalDiscount.toFixed(2)) : undefined,
-    couponApplied: couponApplied || undefined
+    couponApplied: couponApplied || undefined,
+  };
+
+  const saleMovement: StockMovement = {
+    id: `mov_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    medicineId,
+    medicineName: med.name,
+    type: "out",
+    quantityDelta: -parsedQty,
+    previousQuantity: prevQty,
+    newQuantity: updatedMed.quantity,
+    batchNumber: fefo.batchNumbersTouched.join(", ") || med.batchNumber,
+    expiryDate: updatedMed.expiryDate,
+    reason: `صرف فاتورة ${invoiceNo}`,
+    actorName: sessionUser.name,
+    actorRole: sessionUser.role === "admin" ? "admin" : "pharmacist",
+    pharmacyId: updatedMed.pharmacyId || "p1",
+    createdAt: nowIso,
   };
 
   sales.push(newSale);
+  stockMovements = [saleMovement, ...stockMovements];
+
   if (couponApplied) {
     const matchedCoupon = coupons.find((c) =>
       c.status === "active" && String(couponApplied).toUpperCase().includes(c.code.toUpperCase())
@@ -1128,9 +1602,10 @@ app.post("/api/sale", requireRoles("pharmacist", "admin"), (req, res) => {
       writeJsonFile(COUPONS_FILE, coupons);
     }
   }
-  writeJsonFile(SALES_FILE, sales);
-  writeJsonFile(MEDICINES_FILE, medicines);
-  res.json({ success: true, sale: newSale, updatedMedicine: med });
+  dataRepo.saveSales(sales);
+  dataRepo.saveMedicines(medicines);
+  dataRepo.saveMovements(stockMovements);
+  res.json({ success: true, sale: newSale, updatedMedicine: updatedMed, movement: saleMovement });
 });
 
 // 4. Supplier endpoints (Pharmacist / Admin)
@@ -1146,7 +1621,7 @@ app.post("/api/supplier", requireRoles("pharmacist", "admin"), (req, res) => {
     const newSupp: Supplier = {
       ...supplier,
       name: String(supplier.name).trim(),
-      id: "v" + (suppliers.length + 1) + "_" + Math.floor(Math.random() * 100),
+      id: "v_" + Date.now() + "_" + Math.floor(100 + Math.random() * 899),
       productsCount: Number(supplier.productsCount) || 0
     };
     suppliers.push(newSupp);
@@ -1178,22 +1653,23 @@ app.post("/api/reservation", async (req, res) => {
     if (!med) {
       return res.status(404).json({ error: "الدواء غير متوفر لحجزه" });
     }
-    const expiryDateObj = new Date(med.expiryDate);
-    if (!isNaN(expiryDateObj.getTime()) && expiryDateObj.getTime() <= Date.now()) {
+    const batchSummary = summarizeBatchAvailability(med);
+    if (batchSummary.usableQuantity <= 0 && batchSummary.expiredQuantity > 0) {
       return res.status(400).json({ error: "لا يمكن حجز هذا الدواء لأن صلاحيته منتهية، حرصاً على سلامة المرضى." });
     }
-    if (med.quantity < reqQty) {
-      return res.status(400).json({ error: "الكمية المطلوبة غير متوفرة حالياً في المخزون" });
+    if (batchSummary.usableQuantity < reqQty) {
+      return res.status(400).json({ error: "الكمية الصالحة المطلوبة غير متوفرة حالياً في المخزون" });
     }
     const consumerEmailClean = typeof reservation.consumerEmail === "string" ? reservation.consumerEmail.trim() : "";
     if (consumerEmailClean && !isValidEmailAddress(consumerEmailClean)) {
       return res.status(400).json({ error: "يرجى إدخال عنوان بريد إلكتروني صحيح." });
     }
+    const hostPharmacy = targetPharmacies.find((p) => p.id === med.pharmacyId) || targetPharmacies[0];
     const newRes: Reservation = {
       id: "res_" + Date.now() + "_" + Math.floor(100 + Math.random() * 899),
       medicineId: reservation.medicineId,
       medicineName: med.name,
-      pharmacyName: reservation.pharmacyName || "صيدلية الشفاء (الطارف مركز)",
+      pharmacyName: reservation.pharmacyName || hostPharmacy?.name || "صيدلية الشفاء (الطارف مركز)",
       consumerName: String(reservation.consumerName).trim(),
       consumerPhone: String(reservation.consumerPhone).trim(),
       consumerEmail: consumerEmailClean,
@@ -1210,8 +1686,8 @@ app.post("/api/reservation", async (req, res) => {
     writeJsonFile(RESERVATIONS_FILE, reservations);
 
     // Real Twilio SMS + Real WhatsApp + Real Email Delivery concurrently
-    const smsMessage = `منصة SauverPharm: مرحباً ${newRes.consumerName}، تم تأكيد حجزك لدواء ${newRes.medicineName} (${newRes.quantity} علبة) بكود: ${newRes.code}. وقت الاستلام: ${newRes.pickupTime}. الصيدلية: ${newRes.pharmacyName}.`;
-    const whatsappMessage = `*تأكيد حجز دواء - منصة SauverPharm* 🇩🇿\n\nمرحباً *${newRes.consumerName}*،\nتم تثبيت حجزك بنجاح:\n• الدواء: *${newRes.medicineName}*\n• الكمية: *${newRes.quantity} علبة*\n• كود الاستلام: *${newRes.code}*\n• وقت الاستلام المفضل: *${newRes.pickupTime}*\n• الصيدلية: *${newRes.pharmacyName}*`;
+    const smsMessage = `منصة SauverPharm: مرحباً ${newRes.consumerName}، تم تسجيل طلب حجزك لدواء ${newRes.medicineName} (${newRes.quantity} علبة) بكود: ${newRes.code} وهو بانتظار تأكيد الصيدلي. وقت الاستلام المقترح: ${newRes.pickupTime}. الصيدلية: ${newRes.pharmacyName}.`;
+    const whatsappMessage = `*طلب حجز دواء (بانتظار تأكيد الصيدلي) - SauverPharm* 🇩🇿\n\nمرحباً *${newRes.consumerName}*،\nتم تسجيل طلب حجزك بنجاح:\n• الدواء: *${newRes.medicineName}*\n• الكمية: *${newRes.quantity} علبة*\n• كود الاستلام: *${newRes.code}*\n• وقت الاستلام المقترح: *${newRes.pickupTime}*\n• الصيدلية: *${newRes.pharmacyName}*\n\nسيتم إشعارك فور تأكيد وتجهيز الطلب.`;
 
     const [smsRes, waRes, emailRes, ownerEmailRes] = await Promise.all([
       sendTwilioSms(newRes.consumerPhone, smsMessage),
@@ -1281,26 +1757,61 @@ app.post("/api/reservation", async (req, res) => {
         return res.status(403).json({ error: "غير مصرح بتعديل حالة هذا الحجز." });
       }
 
+      const allowedStatuses: Reservation["status"][] = ["pending", "approved", "ready", "collected", "cancelled"];
+      if (reservation.status !== undefined && !allowedStatuses.includes(reservation.status)) {
+        return res.status(400).json({ error: "حالة الحجز المطلوبة غير صالحة." });
+      }
+
       const prevStatus = r.status;
+      let stockDeducted = false;
+      if (reservation.status === "collected" && prevStatus !== "collected") {
+        const medIdx = medicines.findIndex((m) => m.id === r.medicineId);
+        if (medIdx < 0) {
+          return res.status(404).json({ error: "تعذر تسليم الحجز لأن الدواء غير موجود في المخزون." });
+        }
+        const med = medicines[medIdx];
+        const usable = summarizeBatchAvailability(med).usableQuantity;
+        if (usable < r.quantity) {
+          return res.status(400).json({
+            error: `تعذر تسجيل التسليم: الكمية الصالحة المتوفرة (${usable}) أقل من كمية الحجز (${r.quantity}).`,
+          });
+        }
+        const prevQty = med.quantity;
+        const fefo = deductFefoBatches(med, r.quantity);
+        medicines[medIdx] = {
+          ...fefo.updatedMedicine,
+          timesSold: (Number(med.timesSold) || 0) + r.quantity,
+        };
+        const pickupMov: StockMovement = {
+          id: `mov_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          medicineId: med.id,
+          medicineName: med.name,
+          type: "reservation_pickup",
+          quantityDelta: -r.quantity,
+          previousQuantity: prevQty,
+          newQuantity: medicines[medIdx].quantity,
+          batchNumber: fefo.batchNumbersTouched.join(", ") || med.batchNumber,
+          expiryDate: medicines[medIdx].expiryDate,
+          reason: `تسليم حجز ${r.code}`,
+          actorName: sessionUser?.name || "صيدلي",
+          actorRole: sessionUser?.role === "admin" ? "admin" : "pharmacist",
+          pharmacyId: med.pharmacyId || "p1",
+          createdAt: new Date().toISOString(),
+        };
+        stockMovements = [pickupMov, ...stockMovements];
+        dataRepo.saveMovements(stockMovements);
+        stockDeducted = true;
+      }
+
       if (reservation.status) r.status = reservation.status;
       if (isStaff) {
         if (reservation.paymentStatus) r.paymentStatus = reservation.paymentStatus;
         if (reservation.paymentMethod) r.paymentMethod = reservation.paymentMethod;
         if (reservation.paymentTransactionId) r.paymentTransactionId = reservation.paymentTransactionId;
       }
-
-      let stockDeducted = false;
-      if (reservation.status === "collected" && prevStatus !== "collected") {
-        const med = medicines.find(m => m.id === r.medicineId);
-        if (med && med.quantity >= r.quantity) {
-          med.quantity -= r.quantity;
-          med.timesSold = (Number(med.timesSold) || 0) + r.quantity;
-          stockDeducted = true;
-        }
-      }
-      writeJsonFile(RESERVATIONS_FILE, reservations);
+      dataRepo.saveReservations(reservations);
       if (stockDeducted) {
-        writeJsonFile(MEDICINES_FILE, medicines);
+        dataRepo.saveMedicines(medicines);
       }
 
       let statusSmsResult = null;
@@ -1308,8 +1819,8 @@ app.post("/api/reservation", async (req, res) => {
       let statusEmailResult = null;
 
       if (r.status === "ready") {
-        const readyMsg = `صيدلية الشفاء (SauverPharm): مرحباً ${r.consumerName}، دواؤك "${r.medicineName}" أصبح جاهزاً للاستلام الآن بكود: ${r.code}. نشكركم.`;
-        const readyWaMsg = `*دواؤك جاهز للاستلام - SauverPharm* 🟢\n\nمرحباً *${r.consumerName}*،\nدواؤك *${r.medicineName}* جاهز الآن للاستلام.\nكود الاستلام: *${r.code}*`;
+        const readyMsg = `${r.pharmacyName || "SauverPharm"}: مرحباً ${r.consumerName}، دواؤك "${r.medicineName}" أصبح جاهزاً للاستلام الآن بكود: ${r.code}. نشكركم.`;
+        const readyWaMsg = `*دواؤك جاهز للاستلام - ${r.pharmacyName || "SauverPharm"}* 🟢\n\nمرحباً *${r.consumerName}*،\nدواؤك *${r.medicineName}* جاهز الآن للاستلام.\nكود الاستلام: *${r.code}*`;
         [statusSmsResult, statusWaResult, statusEmailResult] = await Promise.all([
           sendTwilioSms(r.consumerPhone, readyMsg),
           sendTwilioWhatsApp(r.consumerPhone, readyWaMsg),
@@ -1832,9 +2343,32 @@ app.post("/api/evaluation/:id/resend", requireRoles("admin"), async (req, res) =
   }
 });
 
-// 6. Add / Create Pharmacy (Admin only)
-app.post("/api/pharmacy", requireRoles("admin"), (req, res) => {
-  const { name, address, phone, district, lat, lng } = req.body || {};
+// 6. Add / Update Pharmacy & Duty Schedule (Admin / Pharmacist for duty toggle)
+app.post("/api/pharmacy", requireRoles("admin", "pharmacist"), (req, res) => {
+  const sessionUser = (req as any).sessionUser as SessionUser;
+  const { action, id, name, address, phone, district, lat, lng, isOnDuty, dutySchedule } = req.body || {};
+
+  if (action === "toggleDuty" && id) {
+    const pIdx = targetPharmacies.findIndex((p) => p.id === id);
+    if (pIdx < 0) {
+      return res.status(404).json({ error: "الصيدلية غير موجودة." });
+    }
+    targetPharmacies[pIdx] = {
+      ...targetPharmacies[pIdx],
+      isOnDuty: typeof isOnDuty === "boolean" ? isOnDuty : !targetPharmacies[pIdx].isOnDuty,
+      dutySchedule: typeof dutySchedule === "string" && dutySchedule.trim()
+        ? dutySchedule.trim()
+        : targetPharmacies[pIdx].dutySchedule,
+      lastStockSyncAt: new Date().toISOString(),
+    };
+    dataRepo.savePharmacies(targetPharmacies);
+    return res.json({ success: true, pharmacy: targetPharmacies[pIdx], pharmacies: targetPharmacies });
+  }
+
+  if (sessionUser.role !== "admin") {
+    return res.status(403).json({ error: "إضافة صيدلية جديدة متاح لمدير الشبكة فقط." });
+  }
+
   if (!name?.trim() || !address?.trim()) {
     return res.status(400).json({ error: "اسم الصيدلية والعنوان حقلان إجباريان" });
   }
@@ -1847,11 +2381,16 @@ app.post("/api/pharmacy", requireRoles("admin"), (req, res) => {
     phone: typeof phone === "string" && phone.trim() ? phone.trim() : "038 60 00 00",
     district: typeof district === "string" && district.trim() ? district.trim() : "الطارف",
     lat: Number.isFinite(parsedLat) ? parsedLat : (36.7600 + Math.random() * 0.1),
-    lng: Number.isFinite(parsedLng) ? parsedLng : (8.3100 + Math.random() * 0.1)
+    lng: Number.isFinite(parsedLng) ? parsedLng : (8.3100 + Math.random() * 0.1),
+    isOnDuty: Boolean(isOnDuty),
+    dutySchedule: typeof dutySchedule === "string" && dutySchedule.trim()
+      ? dutySchedule.trim()
+      : (isOnDuty ? "مناوبة 24/24" : "دوام نهاري 08:00 - 19:30"),
+    lastStockSyncAt: new Date().toISOString(),
   };
   targetPharmacies.push(newP);
-  writeJsonFile(PHARMACIES_FILE, targetPharmacies);
-  res.json({ success: true, pharmacy: newP });
+  dataRepo.savePharmacies(targetPharmacies);
+  res.json({ success: true, pharmacy: newP, pharmacies: targetPharmacies });
 });
 
 // Contact Us Submissions (validate sender email & anti-spam, persist first, then auto-notify OWNER_EMAIL with Reply-To)
@@ -2433,14 +2972,39 @@ app.post("/api/gemini/analyze", async (req, res) => {
       ? "Respond in professional clinical pharmacy English with clean Markdown structure."
       : "أجب باللغة العربية بأسلوب مهني صيدلاني بليغ وجميل، ونسق الإجابة بـ Markdown منظم ذو مظهر ممتاز.";
 
+  const compactMedicines = Array.isArray(safeContext.medicines)
+    ? safeContext.medicines.slice(0, 80).map((m: any) => ({
+        id: m.id,
+        name: m.name,
+        activeIngredient: m.activeIngredient,
+        price: m.price,
+        quantity: m.quantity,
+        expiryDate: m.expiryDate,
+        category: m.category,
+        isEmergency: m.isEmergency,
+        timesSold: m.timesSold,
+        batches: Array.isArray(m.batches) ? m.batches.map((b: any) => ({ batchNumber: b.batchNumber, quantity: b.quantity, expiryDate: b.expiryDate, status: b.status })) : undefined,
+      }))
+    : [];
+  const compactSales = Array.isArray(safeContext.sales) ? safeContext.sales.slice(0, 60) : [];
+  const compactSuppliers = Array.isArray(safeContext.suppliers) ? safeContext.suppliers.slice(0, 30) : [];
+  const compactReservations = Array.isArray(safeContext.reservations)
+    ? safeContext.reservations.slice(0, 40).map((r: any) => ({
+        medicineName: r.medicineName,
+        quantity: r.quantity,
+        status: r.status,
+        reservationDate: r.reservationDate,
+      }))
+    : [];
+
   const systemPrompt = `أنت المساعد الذكي والخبير الصيدلاني لمنصة "SauverPharm".
 وظيفتك مساعدة الصيدلي في تحليل المخزون، تقديم توصيات حول الأدوية منتهية الصلاحية والراكدة، تقرير الخسائر، اقتراح الأدوية البديلة للزبائن، واقتراح خطة للشراء الذكي للتزود بالأدوية من الموردين لتقليل الهدر المالي.
 
 فيما يلي بيانات الصيدلية الحالية لمراجعتها بدقة:
-أولا الأدوية المتاحة: ${JSON.stringify(safeContext.medicines ?? [])}
-ثانيا سجل المبيعات: ${JSON.stringify(safeContext.sales ?? [])}
-ثالثا الموردين المتاحين: ${JSON.stringify(safeContext.suppliers ?? [])}
-رابعا قائمة طلبات الحجز الحالية: ${JSON.stringify(safeContext.reservations ?? [])}
+أولا الأدوية المتاحة: ${JSON.stringify(compactMedicines)}
+ثانيا سجل المبيعات: ${JSON.stringify(compactSales)}
+ثالثا الموردين المتاحين: ${JSON.stringify(compactSuppliers)}
+رابعا قائمة طلبات الحجز الحالية: ${JSON.stringify(compactReservations)}
 
 ركّز على التوصيات والحلول العملية (مثال: خصومات للأدوية قرب الانتهاء، تبادل أدوية مع الصيدليات المجاورة، أولوية صرف الأدوية لتقليل الخسائر).
 ${langInstruction}`;
@@ -2516,11 +3080,17 @@ app.post("/api/gemini/generate-medicine-image", async (req, res) => {
 });
 
 async function startServer() {
-  // Statically serve /src/assets for dynamic image resources
-  app.use('/src/assets', express.static(path.join(process.cwd(), 'src/assets')));
-
-  // Vite middleware for development
+  // Vite middleware for development (handles /src/assets both raw and ?import ES modules)
   if (process.env.NODE_ENV !== "production") {
+    app.set("etag", false);
+    app.use((req, res, next) => {
+      if (!req.path.startsWith("/api/")) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+        res.setHeader("Pragma", "no-cache");
+        res.setHeader("Expires", "0");
+      }
+      next();
+    });
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -2528,8 +3098,17 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    // Statically serve /src/assets for JSON-referenced dynamic image resources in production
+    app.use('/src/assets', express.static(path.join(process.cwd(), 'src/assets')));
+    app.use(express.static(distPath, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        }
+      },
+    }));
     app.get('*', (req, res) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

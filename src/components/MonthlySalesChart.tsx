@@ -133,10 +133,12 @@ export default function MonthlySalesChart({ sales, medicines, language }: Monthl
   }, [sales, t, dataMode]);
 
   const stats = useMemo(() => {
+    const baseRevenueSum = [28000, 32000, 45000, 38000, 15000, 29000, 34000, 41000, 31050, 48000, 52000, 61000].reduce((a, b) => a + b, 0);
+    const baseUnitsSum = [320, 390, 540, 410, 120, 310, 360, 440, 330, 510, 590, 710].reduce((a, b) => a + b, 0);
     const rawTotal = sales.reduce((acc, s) => acc + (Number(s.totalPrice) || 0), 0);
-    const baselineTotal = dataMode === "benchmark" ? 417050 : 0;
+    const baselineTotal = dataMode === "benchmark" ? baseRevenueSum : 0;
     const finalTotalRevenue = rawTotal + baselineTotal;
-    const finalSalesCount = sales.length + (dataMode === "benchmark" ? 5170 : 0);
+    const finalSalesCount = sales.length + (dataMode === "benchmark" ? baseUnitsSum : 0);
     const finalAvgValue = finalSalesCount > 0 ? (finalTotalRevenue / finalSalesCount) : 0;
 
     let topMed = medicines[0]?.name || "Doliprane 1000mg";

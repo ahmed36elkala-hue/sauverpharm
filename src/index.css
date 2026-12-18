@@ -1,44 +1,45 @@
-@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Cairo", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Cairo", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
-/* High Density Theme Custom Utilities and Micro-tweaks */
+/* Base typography & accessibility */
 body {
   font-family: var(--font-sans);
   background-color: #f8fafc;
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* Highly packed table elements styling */
-th, td {
-  padding: 0.625rem 0.75rem !important;
-  font-size: 0.8rem !important;
+:focus-visible {
+  outline: 2px solid #059669;
+  outline-offset: 2px;
 }
 
-/* Custom cards */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean single-elevation SaaS surface */
 .density-card {
   background-color: #ffffff;
   border-radius: 0.75rem;
   border: 1px solid #e2e8f0;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
 }
 
-.density-sidebar {
-  background-color: #0f172a; /* Slate 900 */
-}
-
-/* Eye-catching premium background animations */
+/* Subtle decorative hero glow animations */
 @keyframes pulse-slow {
   0%, 100% {
     transform: scale(1) translateY(0px);
-    opacity: 0.08;
+    opacity: 0.07;
   }
   50% {
-    transform: scale(1.08) translateY(-15px);
-    opacity: 0.14;
+    transform: scale(1.06) translateY(-10px);
+    opacity: 0.12;
   }
 }
 

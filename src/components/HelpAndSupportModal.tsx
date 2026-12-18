@@ -181,6 +181,7 @@ export default function HelpAndSupportModal({ isOpen, onClose, defaultTab = "abo
 
       {/* Modal box */}
       <div 
+        dir="rtl"
         className="bg-[#EDF5F1] rounded-3xl w-full max-w-4xl h-[90vh] md:h-[80vh] flex flex-col shadow-2xl relative text-right z-10 overflow-hidden border border-emerald-100"
       >
             {/* Header / Tab Bar */}
@@ -308,15 +309,31 @@ export default function HelpAndSupportModal({ isOpen, onClose, defaultTab = "abo
                   </div>
 
                   {/* General Vision and Innovation */}
-                  <div className="bg-slate-50 border border-slate-200 p-6 rounded-2xl space-y-2 flex items-start gap-4">
-                    <div className="bg-emerald-500/10 text-emerald-800 p-2.5 rounded-xl text-lg font-bold shrink-0">
-                      🚀
+                  <div className="bg-slate-50 border border-slate-200 p-6 rounded-2xl space-y-3">
+                    <div className="flex items-start gap-4">
+                      <div className="bg-emerald-500/10 text-emerald-800 p-2.5 rounded-xl text-lg font-bold shrink-0">
+                        🚀
+                      </div>
+                      <div className="space-y-1.5">
+                        <h6 className="font-extrabold text-sm text-emerald-950">القيمة المضافة والابتكار الحقيقي لمشروع SAUVERPHARM</h6>
+                        <p className="text-xs text-slate-600 leading-relaxed font-semibold">
+                          تتجاوز منصة <span className="font-black text-emerald-800">SAUVERPHARM</span> مفهوم البحث التقليدي عن الأدوية لتقدم حلاً استباقياً قائماً على تحليل البيانات والتنبؤ بمخاطر نفاد الأدوية وتحسين إدارة المخزون الصيدلاني؛ عبر محرك إحصائي وتدريجي للتعلم الآلي يحسب معدل الاستهلاك، مدة كفاية المخزون بالأيام، ومؤشرات النفاد المبكر مع اقتراحات إعادة التموين وفق مهلة التوريد.
+                        </p>
+                        <p className="text-xs text-slate-600 leading-relaxed font-semibold">
+                          كما تمتد المنظومة إلى مراقبة الدفعات وتواريخ انتهاء الصلاحية للحد من الهدر، وإنشاء لوحة تحليلية مجمّعة ومجهولة الهوية لرصد أنماط الطلب ومؤشرات عدم التوفر محلياً لدعم اتخاذ القرار، وإرساء نموذج للصيدلة الرقمية الاستباقية في الجزائر.
+                        </p>
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <h6 className="font-extrabold text-xs text-slate-800">التكنولوجيا والابتكار في خدمة الصحة</h6>
-                      <p className="text-xs text-slate-600 leading-relaxed font-bold">
-                        نسعى من خلال إنقاذ فارما إلى توظيف التكنولوجيا والابتكار لخدمة الصحة العمومية، وتحقيق رؤية تتمثل في جعل الحصول على الدواء أكثر سهولة وسرعة وأماناً لجميع المواطنين.
-                      </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/70 text-[11px] font-bold">
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 text-emerald-900">
+                        📈 حساب مدة كفاية المخزون بالأيام واكتشاف النفاد المبكر
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 text-emerald-900">
+                        📦 اقتراح إعادة التموين وفق معدل الاستهلاك ومهلة التوريد
+                      </div>
+                      <div className="bg-white p-3 rounded-xl border border-emerald-100 text-emerald-900">
+                        🗺️ رصد إقليمي مجهول الهوية لأنماط الطلب وعدم التوفر
+                      </div>
                     </div>
                   </div>
 

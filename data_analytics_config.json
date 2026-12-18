@@ -1,0 +1,14 @@
+{
+  "syntheticConfig": {
+    "enabled": false,
+    "scenario": "balanced",
+    "daysHistory": 42,
+    "seed": 202621,
+    "lastGeneratedAt": "2026-12-18T13:21:52.273Z"
+  },
+  "consentedPharmacyIds": [
+    "p1",
+    "p2",
+    "p3"
+  ]
+}
